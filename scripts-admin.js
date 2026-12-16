@@ -4545,7 +4545,7 @@
               '<button type="button" class="btn ' + (gc.entranceQueueEnabled ? 'btn-warning' : 'btn-primary') + ' btn-sm" onclick="AdminApp.quickToggleEntranceQueue_(' + (!gc.entranceQueueEnabled) + ')">' +
                 (gc.entranceQueueEnabled ? 'Matikan Antrean Masuk Acara Besar' : 'Nyalakan Antrean Masuk Acara Besar') +
               '</button>' +
-              '<button type="button" class="btn btn-outline btn-sm" onclick="AdminApp.openTab('TAB_PENGATURAN')">Ubah Detail di Pengaturan &rarr;</button>' +
+              '<button type="button" class="btn btn-outline btn-sm" onclick="AdminApp.openTab(\'TAB_PENGATURAN\')">Ubah Detail di Pengaturan &rarr;</button>' +
             '</div>' +
           '</div>' +
           '<div class="lt-guard-grid">' + guardsHtml + '</div>' +
