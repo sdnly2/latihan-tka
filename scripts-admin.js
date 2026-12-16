@@ -127,6 +127,7 @@
       else if (tabId === 'TAB_ANALISIS') this.renderAnalisisTab();
       else if (tabId === 'TAB_LEADERBOARD') this.renderAdminLeaderboardTab();
       else if (tabId === 'TAB_LOG') this.renderLogTab('AKTIVITAS');
+      else if (tabId === 'TAB_UJI_BEBAN') this.renderUjiBebanTab();
       else if (tabId === 'TAB_PENGATURAN') this.renderPengaturanTab();
     },
 
@@ -3792,6 +3793,57 @@
               type: 'boolean'
             }
           ]
+        },
+        {
+          groupTitle: 'E. Pengaman Beban Server & Acara Besar (Banyak Peserta Serentak)',
+          groupDesc: 'Pengaman otomatis agar web tetap lancar saat puluhan hingga ratusan siswa mengerjakan bersamaan.',
+          items: [
+            {
+              key: 'BATCH_SAVE_ENABLED',
+              label: 'Aktifkan Kirim Jawaban Bergelombang (Batch)?',
+              help: 'Sangat disarankan "Ya". Jawaban siswa langsung aman di HP/laptop lalu dikirim berkelompok agar tidak membebani Google Sheets.',
+              type: 'boolean'
+            },
+            {
+              key: 'BATCH_SAVE_INTERVAL_MS',
+              label: 'Jeda Pengumpulan Gelombang Jawaban',
+              help: 'Lama jeda (milidetik) sebelum jawaban terkumpul dikirim bersama ke server (Standar: 4500 ms = 4,5 detik).',
+              type: 'number',
+              unit: 'Milidetik',
+              min: 2000,
+              max: 15000
+            },
+            {
+              key: 'BATCH_SAVE_MAX_ITEMS',
+              label: 'Jumlah Maksimal Jawaban per Gelombang Kirim',
+              help: 'Jika siswa menjawab cepat sampai jumlah ini, gelombang langsung dikirim tanpa menunggu jeda habis (Standar: 5 jawaban).',
+              type: 'number',
+              unit: 'Jawaban',
+              min: 2,
+              max: 10
+            },
+            {
+              key: 'ADAPTIVE_HEARTBEAT_ENABLED',
+              label: 'Perlambat Sinyal "Masih Aktif" Otomatis Saat Server Sibuk?',
+              help: 'Sangat disarankan "Ya". Saat server ramai/lambat, sinyal aktif otomatis melambat hingga 45–90 detik agar server lega kembali.',
+              type: 'boolean'
+            },
+            {
+              key: 'ENTRANCE_QUEUE_ENABLED',
+              label: 'Nyalakan Antrean Masuk Acara Besar?',
+              help: 'Nyalakan hanya saat acara serentak > 45 siswa. Peserta yang login berbarengan otomatis masuk Ruang Tunggu sebentar lalu diloloskan bergiliran.',
+              type: 'boolean'
+            },
+            {
+              key: 'ENTRANCE_QUEUE_MAX_PER_MIN',
+              label: 'Batas Maksimal Peserta Login per Menit (Saat Antrean Aktif)',
+              help: 'Banyaknya siswa yang diizinkan menyelesaikan login setiap 1 menit saat mode acara besar aktif (Standar: 20 siswa/menit).',
+              type: 'number',
+              unit: 'Siswa / Menit',
+              min: 5,
+              max: 60
+            }
+          ]
         }
       ];
     },
@@ -4236,6 +4288,515 @@
           } else {
             UIModal.warning('Gagal Menyimpan Pengaturan', (res && res.message) || 'Error');
           }
+        });
+    },
+
+    /* ========================================================================
+       MENU 14: UJI BEBAN SERVER, 5 PENGAMAN, & PANDUAN JUMLAH SISWA AMAN
+       ======================================================================== */
+    loadTestState: {
+      selectedCount: 30,
+      selectedMode: 'REALISTIC',
+      running: false,
+      cancelled: false,
+      overview: null
+    },
+
+    renderUjiBebanTab: function() {
+      var container = document.getElementById('adminMainContent');
+      container.innerHTML = '<div class="card"><p class="text-muted">Memuat panel Uji Beban, status pengaman server, dan panduan kapasitas...</p></div>';
+
+      callServerRpc('adminGetLoadTestOverview', [AppState.adminSessionToken])
+        .then(function(res) {
+          if (!res || !res.ok) {
+            container.innerHTML = '<div class="card"><div class="inline-alert inline-alert-danger">' +
+              escapeHtmlClient((res && res.message) || 'Gagal memuat menu Uji Beban. Pastikan LoadTestAndGuard.gs sudah ter-deploy.') +
+              '</div></div>';
+            return;
+          }
+          AdminApp.loadTestState.overview = res;
+          AdminApp.paintUjiBebanView_();
+        })
+        .catch(function(err) {
+          container.innerHTML = '<div class="card"><div class="inline-alert inline-alert-danger">Gagal terhubung: ' + escapeHtmlClient(err.message) + '</div></div>';
+        });
+    },
+
+    selectLoadTestCount_: function(num) {
+      if (this.loadTestState.running) return;
+      this.loadTestState.selectedCount = num;
+      var cards = document.querySelectorAll('.lt-preset-card');
+      for (var i = 0; i < cards.length; i++) {
+        cards[i].classList.toggle('selected', parseInt(cards[i].getAttribute('data-count'), 10) === num);
+      }
+      var btn = document.getElementById('ltStartBtn');
+      if (btn) btn.textContent = 'Mulai Uji Beban (' + num + ' Siswa Virtual)';
+    },
+
+    buildLoadTestResultHtml_: function(summary) {
+      if (!summary) {
+        return '<div class="rec-item">Belum ada riwayat Uji Beban. Pilih jumlah siswa virtual (disarankan mulai dari <strong>10</strong> atau <strong>30</strong> dulu) lalu klik tombol <strong>Mulai Uji Beban</strong>.</div>';
+      }
+
+      var verdictCls = 'lt-verdict-aman';
+      var verdictIcon = '✅';
+      if (summary.conclusion === 'LAMBAT') {
+        verdictCls = 'lt-verdict-lambat';
+        verdictIcon = '⚠️';
+      } else if (summary.conclusion === 'BERISIKO') {
+        verdictCls = 'lt-verdict-berisiko';
+        verdictIcon = '🚨';
+      }
+
+      return '' +
+        '<div class="lt-verdict-banner ' + verdictCls + '">' +
+          '<div>' +
+            '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">' +
+              '<span class="lt-demo-badge">DATA DEMO • TIDAK MASUK NILAI SISWA</span>' +
+              '<span style="font-size:0.8rem;font-weight:700;opacity:0.85;">' + escapeHtmlClient(summary.timestamp || '') + '</span>' +
+            '</div>' +
+            '<h3 class="lt-verdict-title">' + verdictIcon + ' ' + escapeHtmlClient(summary.conclusionLabel || summary.conclusion) + '</h3>' +
+            '<p class="lt-verdict-desc">Simulasi <strong>' + summary.virtualStudents + ' siswa virtual</strong> • ' + escapeHtmlClient(summary.modeLabel || '') + ' • Berhasil ' + summary.successCount + ', Gagal ' + summary.failCount + '.</p>' +
+          '</div>' +
+        '</div>' +
+        '<div class="lt-metric-grid">' +
+          '<div class="lt-metric-card">' +
+            '<span>Waktu Respons Rata-rata</span>' +
+            '<strong>' + (summary.avgMs / 1000).toFixed(2) + ' dtk</strong>' +
+            '<small>' + summary.avgMs + ' ms (Aman &lt; 2,5 dtk)</small>' +
+          '</div>' +
+          '<div class="lt-metric-card">' +
+            '<span>Waktu Respons Terlama</span>' +
+            '<strong>' + (summary.maxMs / 1000).toFixed(2) + ' dtk</strong>' +
+            '<small>' + summary.maxMs + ' ms (Tercepat: ' + summary.minMs + ' ms)</small>' +
+          '</div>' +
+          '<div class="lt-metric-card">' +
+            '<span>Persentase Gagal</span>' +
+            '<strong style="color:' + (summary.failRatePct > 0 ? '#dc2626' : '#16a34a') + ';">' + summary.failRatePct + '%</strong>' +
+            '<small>' + summary.failCount + ' dari ' + summary.virtualStudents + ' siswa virtual</small>' +
+          '</div>' +
+          '<div class="lt-metric-card">' +
+            '<span>Kesimpulan &amp; Durasi</span>' +
+            '<strong>' + escapeHtmlClient(summary.conclusion) + '</strong>' +
+            '<small>Total uji: ' + summary.totalElapsedSec + ' detik</small>' +
+          '</div>' +
+        '</div>';
+    },
+
+    paintUjiBebanView_: function() {
+      var container = document.getElementById('adminMainContent');
+      var ov = this.loadTestState.overview;
+      if (!container || !ov) return;
+
+      var tel = ov.telemetry || {};
+      var gc = ov.guardConfig || {};
+      var demo = ov.demoCounts || { demoExamRows: 0, demoAnswerRows: 0, totalDemoRows: 0 };
+      var guide = ov.guidelines || {};
+      var selCount = this.loadTestState.selectedCount || 30;
+      var selMode = this.loadTestState.selectedMode || 'REALISTIC';
+
+      var presets = [
+        { n: 10, label: '10 Siswa', sub: 'Kelas kecil / uji awal' },
+        { n: 30, label: '30 Siswa', sub: '1 rombel penuh' },
+        { n: 60, label: '60 Siswa', sub: '2 kelas bersamaan' },
+        { n: 100, label: '100 Siswa', sub: 'Acara besar / 1 sekolah' }
+      ];
+      var presetHtml = '';
+      for (var p = 0; p < presets.length; p++) {
+        var pr = presets[p];
+        presetHtml +=
+          '<button type="button" class="lt-preset-card ' + (selCount === pr.n ? 'selected' : '') + '" data-count="' + pr.n + '" onclick="AdminApp.selectLoadTestCount_(' + pr.n + ')">' +
+            '<span class="lt-preset-num">' + pr.n + '</span>' +
+            '<span class="lt-preset-label">' + pr.label + ' Virtual</span>' +
+            '<span class="lt-preset-sub">' + pr.sub + '</span>' +
+          '</button>';
+      }
+
+      var guards = [
+        {
+          title: '1. Kirim Jawaban Bergelombang',
+          on: gc.batchSaveEnabled !== false,
+          desc: gc.batchSaveEnabled !== false
+            ? 'Aktif: jawaban dikumpulkan tiap ' + ((gc.batchSaveIntervalMs || 4500) / 1000).toFixed(1) + ' dtk (maks ' + (gc.batchSaveMaxItems || 5) + ' soal) lalu dikirim sekaligus.'
+            : 'Nonaktif: jawaban dikirim satu per satu.'
+        },
+        {
+          title: '2. Cache Data Sering Dibaca',
+          on: true,
+          desc: 'Aktif otomatis: konfigurasi, paket, bank soal, dan data siswa dibaca dari memori cepat (CacheService multi-bagian).'
+        },
+        {
+          title: '3. Percobaan Ulang Jeda Acak',
+          on: true,
+          desc: 'Aktif otomatis: jika sinyal/tulis bentrok, sistem mencoba ulang dengan jeda acak agar tidak bentrok serentak.'
+        },
+        {
+          title: '4. Sinyal "Masih Aktif" Adaptif',
+          on: gc.adaptiveHeartbeatEnabled !== false,
+          desc: gc.adaptiveHeartbeatEnabled !== false
+            ? 'Aktif: saat server sibuk/padat, sinyal aktif otomatis melambat ke 45–90 dtk. Status kini: ' + (tel.label || 'Normal') + '.'
+            : 'Nonaktif: sinyal aktif tetap di interval standar.'
+        },
+        {
+          title: '5. Antrean Masuk Acara Besar',
+          on: Boolean(gc.entranceQueueEnabled),
+          desc: gc.entranceQueueEnabled
+            ? 'Aktif (maks ' + (gc.entranceQueueMaxPerMin || 20) + ' siswa login/menit). Peserta berlebih diarahkan sebentar ke Ruang Tunggu otomatis.'
+            : 'Siaga (Nonaktif untuk harian). Nyalakan saat acara serentak > 45 siswa.'
+        }
+      ];
+
+      var guardsHtml = '';
+      for (var g = 0; g < guards.length; g++) {
+        var gd = guards[g];
+        guardsHtml +=
+          '<div class="lt-guard-item ' + (gd.on ? 'is-on' : 'is-off') + '">' +
+            '<div class="lt-guard-top">' +
+              '<strong>' + escapeHtmlClient(gd.title) + '</strong>' +
+              '<span class="status-pill ' + (gd.on ? 'status-on' : 'status-off') + '">' + (gd.on ? 'AKTIF' : 'SIAGA') + '</span>' +
+            '</div>' +
+            '<p>' + escapeHtmlClient(gd.desc) + '</p>' +
+          '</div>';
+      }
+
+      var tiersHtml = '';
+      var tiers = guide.tiers || [];
+      for (var t = 0; t < tiers.length; t++) {
+        var tr = tiers[t];
+        tiersHtml +=
+          '<div class="lt-tier-card tier-' + escapeHtmlClient(tr.tone || 'safe') + '">' +
+            '<div class="lt-tier-head">' +
+              '<strong>' + escapeHtmlClient(tr.range) + '</strong>' +
+              '<span class="q-type-chip">' + escapeHtmlClient(tr.status) + '</span>' +
+            '</div>' +
+            '<p><strong>Cara masuk:</strong> ' + escapeHtmlClient(tr.loginStrategy) + '</p>' +
+            '<p><strong>Pengaman:</strong> ' + escapeHtmlClient(tr.guardAdvice) + '</p>' +
+          '</div>';
+      }
+
+      var checklistHtml = '';
+      var chk = guide.preExamChecklist || [];
+      for (var c = 0; c < chk.length; c++) {
+        checklistHtml += '<li>' + escapeHtmlClient(chk[c]) + '</li>';
+      }
+
+      container.innerHTML =
+        '<div class="section-top-bar">' +
+          '<div>' +
+            '<h2 class="page-title">Uji Beban Server &amp; Pengaman Acara Besar</h2>' +
+            '<p class="text-muted">Simulasikan banyak peserta mengisi bersamaan untuk melihat kecepatan server, aktifkan pengaman otomatis, dan ikuti panduan jumlah siswa aman per sesi.</p>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+            '<button type="button" class="btn btn-secondary btn-sm" onclick="AdminApp.warmupCacheNow_()">🔥 Hangatkan Cache</button>' +
+            '<button type="button" class="btn btn-outline btn-sm" onclick="AdminApp.renderUjiBebanTab()">Segarkan Status</button>' +
+          '</div>' +
+        '</div>' +
+
+        /* BAGIAN 1: SIMULASI UJI BEBAN */
+        '<div class="card mb-12">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px;">' +
+            '<h3 class="section-heading" style="margin:0;">1. Jalankan Uji Beban (Siswa Virtual)</h3>' +
+            '<span class="lt-demo-badge">AMAN • SEMUA DATA DITANDAI DEMO</span>' +
+          '</div>' +
+          '<p class="section-sub">Pilih jumlah siswa virtual yang akan mengakses server secara bersamaan. Semua baris uji coba otomatis ditandai <strong>DEMO</strong> sehingga tidak bercampur dengan nilai, riwayat, atau leaderboard siswa asli.</p>' +
+
+          '<div class="lt-preset-grid">' + presetHtml + '</div>' +
+
+          '<div class="filter-bar-grid" style="align-items:end;">' +
+            '<div>' +
+              '<label class="form-sublabel" for="ltModeSelect">Skenario Simulasi:</label>' +
+              '<select id="ltModeSelect" class="form-control" onchange="AdminApp.loadTestState.selectedMode=this.value">' +
+                '<option value="REALISTIC" ' + (selMode === 'REALISTIC' ? 'selected' : '') + '>Realistis — Baca Soal (Cache) + Simpan 1 Jawaban Demo</option>' +
+                '<option value="BATCH" ' + (selMode === 'BATCH' ? 'selected' : '') + '>Gelombang (Batch) — Baca Soal + Simpan 3 Jawaban Sekaligus</option>' +
+                '<option value="READ_ONLY" ' + (selMode === 'READ_ONLY' ? 'selected' : '') + '>Ringan — Hanya Baca Soal &amp; Paket (Tanpa Tulis Sheet)</option>' +
+              '</select>' +
+            '</div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+              '<button type="button" id="ltStartBtn" class="btn btn-primary btn-lg" style="flex:1;" onclick="AdminApp.runLoadTestNow_()">Mulai Uji Beban (' + selCount + ' Siswa Virtual)</button>' +
+              '<button type="button" id="ltStopBtn" class="btn btn-danger hidden" onclick="AdminApp.cancelLoadTestNow_()">Hentikan</button>' +
+            '</div>' +
+          '</div>' +
+
+          '<div id="ltProgressWrap" class="lt-progress-wrap hidden">' +
+            '<div class="lt-progress-head">' +
+              '<span id="ltProgressStatus">Menyiapkan simulasi...</span>' +
+              '<span id="ltProgressCounter">0 / 0</span>' +
+            '</div>' +
+            '<div class="lt-progress-track"><div id="ltProgressFill" class="lt-progress-fill"></div></div>' +
+            '<div id="ltLiveStats" class="text-muted" style="margin-top:8px;font-size:0.84rem;"></div>' +
+          '</div>' +
+
+          '<div id="ltResultArea" class="mt-16">' + this.buildLoadTestResultHtml_(ov.lastResult) + '</div>' +
+
+          '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;padding-top:12px;border-top:1px solid #e2e8f0;">' +
+            '<span class="text-muted" style="font-size:0.84rem;">Sisa baris DEMO Uji Beban di database: <strong>' + demo.totalDemoRows + ' baris</strong> (' + demo.demoAnswerRows + ' jawaban demo, ' + demo.demoExamRows + ' penanda sesi).</span>' +
+            '<button type="button" class="btn btn-secondary btn-sm" ' + (demo.totalDemoRows === 0 ? 'disabled' : '') + ' onclick="AdminApp.cleanupLoadTestDemoNow_()">🧹 Bersihkan Data Demo Uji Beban</button>' +
+          '</div>' +
+        '</div>' +
+
+        /* BAGIAN 2: STATUS 5 PENGAMAN */
+        '<div class="card mb-12">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">' +
+            '<div>' +
+              '<h3 class="section-heading" style="margin:0;">2. Status 5 Pengaman Saat Ramai / Lambat</h3>' +
+              '<p class="section-sub" style="margin:2px 0 0;">Kondisi server 1 menit terakhir: <strong>' + escapeHtmlClient(tel.label || 'Normal') + '</strong>' + (tel.recentRequests ? ' (' + tel.recentRequests + ' permintaan, rata-rata ' + tel.avgMs + ' ms)' : '') + '.</p>' +
+            '</div>' +
+            '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+              '<button type="button" class="btn ' + (gc.entranceQueueEnabled ? 'btn-warning' : 'btn-primary') + ' btn-sm" onclick="AdminApp.quickToggleEntranceQueue_(' + (!gc.entranceQueueEnabled) + ')">' +
+                (gc.entranceQueueEnabled ? 'Matikan Antrean Masuk Acara Besar' : 'Nyalakan Antrean Masuk Acara Besar') +
+              '</button>' +
+              '<button type="button" class="btn btn-outline btn-sm" onclick="AdminApp.openTab('TAB_PENGATURAN')">Ubah Detail di Pengaturan &rarr;</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="lt-guard-grid">' + guardsHtml + '</div>' +
+        '</div>' +
+
+        /* BAGIAN 3: PANDUAN JUMLAH SISWA AMAN PER SESI */
+        '<div class="card">' +
+          '<h3 class="section-heading">3. Panduan Jumlah Siswa Aman per Sesi</h3>' +
+          '<div class="inline-alert inline-alert-info" style="margin-top:8px;">' +
+            '<strong>Rekomendasi Kapasitas Saat Ini (Maks. ~' + (guide.recommendedMaxPerSession || 40) + ' siswa per gelombang):</strong><br>' +
+            escapeHtmlClient(guide.dynamicRecommendation || '') +
+          '</div>' +
+          '<div class="lt-tier-list">' + tiersHtml + '</div>' +
+          '<div class="prep-rules-box mt-16" style="margin-bottom:0;">' +
+            '<h4>Checklist 5 Menit Sebelum Ujian Besar:</h4>' +
+            '<ul>' + checklistHtml + '</ul>' +
+          '</div>' +
+        '</div>';
+    },
+
+    warmupCacheNow_: function() {
+      UILoader.show('Menghangatkan Cache Sistem...', 'Memuat data soal, paket, konfigurasi, dan siswa ke memori cepat');
+      callServerRpc('adminWarmupSystemCache', [AppState.adminSessionToken])
+        .then(function(res) {
+          UILoader.hide();
+          if (res && res.ok) {
+            UIToast.show(res.message, 'success', 4500);
+          } else {
+            UIModal.warning('Gagal Menghangatkan Cache', (res && res.message) || 'Error');
+          }
+        })
+        .catch(function(err) {
+          UILoader.hide();
+          UIModal.danger('Gangguan Koneksi', err.message);
+        });
+    },
+
+    quickToggleEntranceQueue_: function(enableBool) {
+      var targetVal = enableBool ? 'TRUE' : 'FALSE';
+      UILoader.show(enableBool ? 'Menyalakan Antrean Masuk...' : 'Mematikan Antrean Masuk...', 'Menyimpan pengaturan ke server');
+      callServerRpc('adminSaveSystemSettings', [AppState.adminSessionToken, { ENTRANCE_QUEUE_ENABLED: targetVal }])
+        .then(function(res) {
+          UILoader.hide();
+          if (res && res.ok) {
+            UIToast.show(enableBool ? 'Antrean Masuk Acara Besar diaktifkan.' : 'Antrean Masuk Acara Besar dinonaktifkan.', 'success');
+            AdminApp.renderUjiBebanTab();
+          } else {
+            UIModal.warning('Gagal Menyimpan', (res && res.message) || 'Error');
+          }
+        })
+        .catch(function(err) {
+          UILoader.hide();
+          UIModal.danger('Error', err.message);
+        });
+    },
+
+    cleanupLoadTestDemoNow_: function() {
+      UIModal.confirm(
+        'Bersihkan Data Demo Uji Beban',
+        'Semua baris percobaan bertanda DEMO (berawalan LTU-/LTJ-/LTS-) akan dihapus permanen. Data siswa dan nilai ujian asli TIDAK akan tersentuh.',
+        'Ya, Bersihkan Data Demo',
+        function() {
+          UILoader.show('Membersihkan Data Demo...', 'Menghapus baris simulasi uji beban');
+          callServerRpc('adminCleanupLoadTestDemoData', [AppState.adminSessionToken])
+            .then(function(res) {
+              UILoader.hide();
+              if (res && res.ok) {
+                UIToast.show(res.message, 'success', 4500);
+                AdminApp.renderUjiBebanTab();
+              } else {
+                UIModal.warning('Gagal Membersihkan', (res && res.message) || 'Error');
+              }
+            })
+            .catch(function(err) {
+              UILoader.hide();
+              UIModal.danger('Error', err.message);
+            });
+        },
+        false
+      );
+    },
+
+    cancelLoadTestNow_: function() {
+      if (!this.loadTestState.running) return;
+      this.loadTestState.cancelled = true;
+      var statusEl = document.getElementById('ltProgressStatus');
+      if (statusEl) statusEl.textContent = 'Menghentikan simulasi, menunggu permintaan yang sedang berjalan selesai...';
+    },
+
+    runLoadTestNow_: function() {
+      if (this.loadTestState.running) return;
+      var count = this.loadTestState.selectedCount || 30;
+      var mode = (document.getElementById('ltModeSelect') && document.getElementById('ltModeSelect').value) || this.loadTestState.selectedMode || 'REALISTIC';
+      this.loadTestState.selectedMode = mode;
+
+      var includeWrite = (mode !== 'READ_ONLY');
+      var batchSize = (mode === 'BATCH') ? 3 : 1;
+      var modeLabel = mode === 'BATCH'
+        ? 'Gelombang (Baca + 3 Jawaban Demo)'
+        : (mode === 'READ_ONLY' ? 'Ringan (Hanya Baca Cache/Soal)' : 'Realistis (Baca + Simpan 1 Jawaban Demo)');
+
+      var startBtn = document.getElementById('ltStartBtn');
+      var stopBtn = document.getElementById('ltStopBtn');
+      var progWrap = document.getElementById('ltProgressWrap');
+      var progFill = document.getElementById('ltProgressFill');
+      var progStatus = document.getElementById('ltProgressStatus');
+      var progCounter = document.getElementById('ltProgressCounter');
+      var liveStats = document.getElementById('ltLiveStats');
+
+      this.loadTestState.running = true;
+      this.loadTestState.cancelled = false;
+      if (startBtn) { startBtn.disabled = true; startBtn.textContent = 'Uji Beban Sedang Berjalan...'; }
+      if (stopBtn) stopBtn.classList.remove('hidden');
+      if (progWrap) progWrap.classList.remove('hidden');
+      if (progFill) progFill.style.width = '3%';
+      if (progStatus) progStatus.textContent = 'Menyiapkan penanda sesi DEMO di server...';
+      if (progCounter) progCounter.textContent = '0 / ' + count;
+      if (liveStats) liveStats.textContent = 'Menghubungkan ke server...';
+
+      var overallStartMs = new Date().getTime();
+
+      callServerRpc('adminStartLoadTestRun', [AppState.adminSessionToken, { virtualStudents: count }], { retries: 0, skipLatencyTrack: true })
+        .then(function(startRes) {
+          if (!startRes || !startRes.ok) {
+            throw new Error((startRes && startRes.message) || 'Gagal memulai sesi uji beban.');
+          }
+          var runId = startRes.runId;
+          var nextIdx = 0;
+          var completed = 0;
+          var successCount = 0;
+          var failCount = 0;
+          var latencies = [];
+          // Kirim serentak sampai 20 jalur paralel dari browser agar benar-benar menguji antrean GAS
+          var maxWorkers = Math.min(count, 20);
+          var finishedWorkers = 0;
+
+          function updateProgressUi() {
+            var pct = Math.round((completed / count) * 100);
+            if (progFill) progFill.style.width = pct + '%';
+            if (progCounter) progCounter.textContent = completed + ' / ' + count;
+            if (progStatus) progStatus.textContent = AdminApp.loadTestState.cancelled
+              ? 'Menghentikan simulasi...'
+              : 'Mengirim simulasi ' + count + ' siswa virtual secara bersamaan...';
+
+            var avgLive = 0;
+            var maxLive = 0;
+            for (var k = 0; k < latencies.length; k++) {
+              avgLive += latencies[k];
+              if (latencies[k] > maxLive) maxLive = latencies[k];
+            }
+            avgLive = latencies.length ? Math.round(avgLive / latencies.length) : 0;
+            if (liveStats) {
+              liveStats.textContent = 'Berhasil: ' + successCount + ' • Gagal: ' + failCount +
+                ' • Rata-rata sementara: ' + (avgLive / 1000).toFixed(2) + ' dtk • Terlama: ' + (maxLive / 1000).toFixed(2) + ' dtk';
+            }
+          }
+
+          function finalizeRun() {
+            var totalElapsedSec = (new Date().getTime() - overallStartMs) / 1000;
+            var sumMs = 0;
+            var maxMs = 0;
+            var minMs = latencies.length ? latencies[0] : 0;
+            for (var m = 0; m < latencies.length; m++) {
+              sumMs += latencies[m];
+              if (latencies[m] > maxMs) maxMs = latencies[m];
+              if (latencies[m] < minMs) minMs = latencies[m];
+            }
+            var avgMs = latencies.length ? Math.round(sumMs / latencies.length) : 0;
+            var testedTotal = Math.max(1, completed);
+            var failRatePct = Math.round((failCount / testedTotal) * 1000) / 10;
+
+            if (progStatus) progStatus.textContent = 'Menyimpan rangkuman hasil uji beban...';
+
+            callServerRpc('adminFinishLoadTestRun', [AppState.adminSessionToken, {
+              runId: runId,
+              virtualStudents: testedTotal,
+              modeLabel: modeLabel + (AdminApp.loadTestState.cancelled ? ' (Dihentikan Admin)' : ''),
+              successCount: successCount,
+              failCount: failCount,
+              failRatePct: failRatePct,
+              avgMs: avgMs,
+              maxMs: maxMs,
+              minMs: minMs,
+              totalElapsedSec: totalElapsedSec
+            }], { retries: 1, skipLatencyTrack: true })
+              .then(function(finRes) {
+                AdminApp.loadTestState.running = false;
+                AdminApp.loadTestState.cancelled = false;
+                if (finRes && finRes.ok && AdminApp.loadTestState.overview) {
+                  AdminApp.loadTestState.overview.lastResult = finRes.summary;
+                  AdminApp.loadTestState.overview.demoCounts = finRes.demoCounts;
+                  AdminApp.loadTestState.overview.guidelines = finRes.guidelines;
+                  AdminApp.paintUjiBebanView_();
+                  UIToast.show('Uji beban selesai: ' + finRes.summary.conclusion + ' (rata-rata ' + (avgMs / 1000).toFixed(2) + ' dtk).', finRes.summary.conclusion === 'AMAN' ? 'success' : 'warning', 5000);
+                } else {
+                  AdminApp.renderUjiBebanTab();
+                }
+              })
+              .catch(function() {
+                AdminApp.loadTestState.running = false;
+                AdminApp.loadTestState.cancelled = false;
+                AdminApp.renderUjiBebanTab();
+              });
+          }
+
+          function launchWorker() {
+            if (AdminApp.loadTestState.cancelled || nextIdx >= count) {
+              finishedWorkers++;
+              if (finishedWorkers >= maxWorkers) finalizeRun();
+              return;
+            }
+            var vIndex = ++nextIdx;
+            var reqStartMs = new Date().getTime();
+
+            callServerRpc('adminRunLoadTestProbe', [AppState.adminSessionToken, {
+              runId: runId,
+              virtualIndex: vIndex,
+              includeWrite: includeWrite,
+              batchSize: batchSize
+            }], { retries: 0, skipLatencyTrack: true })
+              .then(function(pRes) {
+                var dur = new Date().getTime() - reqStartMs;
+                latencies.push(dur);
+                completed++;
+                if (pRes && pRes.ok) successCount++;
+                else failCount++;
+                updateProgressUi();
+                launchWorker();
+              })
+              .catch(function() {
+                var dur = new Date().getTime() - reqStartMs;
+                latencies.push(dur);
+                completed++;
+                failCount++;
+                updateProgressUi();
+                launchWorker();
+              });
+          }
+
+          updateProgressUi();
+          for (var w = 0; w < maxWorkers; w++) {
+            setTimeout(launchWorker, w * 70);
+          }
+        })
+        .catch(function(err) {
+          AdminApp.loadTestState.running = false;
+          AdminApp.loadTestState.cancelled = false;
+          if (startBtn) { startBtn.disabled = false; startBtn.textContent = 'Mulai Uji Beban (' + count + ' Siswa Virtual)'; }
+          if (stopBtn) stopBtn.classList.add('hidden');
+          if (progWrap) progWrap.classList.add('hidden');
+          UIModal.danger('Gagal Menjalankan Uji Beban', err.message || String(err));
         });
     }
   };
