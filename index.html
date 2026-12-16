@@ -85,6 +85,36 @@
   </div>
 
   <!-- ====================================================================
+       OVERLAY ANTREAN MASUK ACARA BESAR (ENTRANCE QUEUE)
+       ==================================================================== -->
+  <div id="entranceQueueOverlay" class="cooldown-overlay hidden" role="dialog" aria-modal="true">
+    <div class="cooldown-card">
+      <div class="cooldown-badge">ANTREAN MASUK ACARA BESAR</div>
+      <h2 class="cooldown-title">Ruang Tunggu Masuk Otomatis</h2>
+      <p id="entranceQueueMessage" class="cooldown-desc">
+        Banyak peserta sedang masuk bersamaan. Sistem sedang mengatur giliran masuk secara otomatis agar ujian berjalan lancar.
+      </p>
+      <div class="cooldown-timers-grid">
+        <div class="cooldown-timer-box">
+          <span class="timer-label">Perkiraan Giliran</span>
+          <span id="entranceQueuePositionText" class="timer-value timer-blue">#1</span>
+        </div>
+        <div class="cooldown-timer-box">
+          <span class="timer-label">Cek Otomatis Berikutnya</span>
+          <span id="entranceQueueCountdownText" class="timer-value timer-amber">00:08</span>
+        </div>
+      </div>
+      <div class="cooldown-notice">
+        Tetap di halaman ini dan jangan menutup browser. Anda akan otomatis masuk begitu giliran tiba.
+      </div>
+      <button type="button" class="btn btn-secondary btn-block" onclick="StudentAuth.cancelEntranceQueue()">
+        Batalkan Antrean
+      </button>
+    </div>
+  </div>
+
+
+  <!-- ====================================================================
        CONTAINER UTAMA APLIKASI (TARGET FULLSCREEN)
        ==================================================================== -->
   <div id="appRootContainer" class="app-root">
@@ -802,6 +832,7 @@
           <details class="nav-group">
             <summary><span class="nav-ico">⚙️</span>Sistem</summary>
             <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_LOG" onclick="AdminApp.openTab('TAB_LOG')">Catatan Aktivitas</button>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_UJI_BEBAN" onclick="AdminApp.openTab('TAB_UJI_BEBAN')">Uji Beban</button>
             <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_PENGATURAN" onclick="AdminApp.openTab('TAB_PENGATURAN')">Pengaturan</button>
           </details>
         </nav>
@@ -813,7 +844,7 @@
         </div>
       </aside>
 
-      <!-- Konten Utama Admin (Diisi Dinamis oleh scripts-admin.js) -->
+      <!-- Konten Utama Admin (Diisi Dinamis oleh ScriptsAdmin.html) -->
       <main id="adminMainContent" class="admin-main-content"></main>
     </div>
 
