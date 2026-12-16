@@ -1,0 +1,826 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
+  <title>RUANG LATIHAN TKA SD</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@500;600;700;800;900&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <script>
+    const urlParams = new URLSearchParams(window.location.search);
+    window.INITIAL_PAGE_MODE = urlParams.get("mode") || "student";
+    window.WEB_APP_URL = window.location.origin + window.location.pathname;
+  </script>
+
+  <!-- ====================================================================
+       GLOBAL LOADING OVERLAY
+       ==================================================================== -->
+  <div id="globalLoader" class="global-loader">
+    <div class="loader-card">
+      <div class="spinner-ring"></div>
+      <div id="globalLoaderTitle" class="loader-title">Menyiapkan Ruang Latihan TKA SD...</div>
+      <div id="globalLoaderSub" class="loader-sub">Mohon tunggu sebentar</div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       SISTEM TOAST NOTIFIKASI (POJOK ATAS - RAMAH SMARTPHONE)
+       ==================================================================== -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- ====================================================================
+       SISTEM DIALOG MODAL PROFESIONAL (PENGGANTI ALERT / CONFIRM / PROMPT)
+       ==================================================================== -->
+  <div id="customModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div id="customModalHeader" class="modal-header modal-header-info">
+        <div id="customModalIcon" class="modal-icon-badge">i</div>
+        <h3 id="customModalTitle" class="modal-title">Informasi Sistem</h3>
+      </div>
+      <div class="modal-body">
+        <div id="customModalMessage" class="modal-message"></div>
+        <div id="customModalInputWrap" class="modal-input-wrap hidden">
+          <label id="customModalInputLabel" class="form-label" for="customModalInput">Alasan / Keterangan Wajib:</label>
+          <textarea id="customModalInput" class="form-control" rows="3" placeholder="Tuliskan keterangan di sini..."></textarea>
+        </div>
+      </div>
+      <div id="customModalFooter" class="modal-footer">
+        <button type="button" id="customModalCancelBtn" class="btn btn-secondary hidden">Batal</button>
+        <button type="button" id="customModalConfirmBtn" class="btn btn-primary">Mengerti</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       OVERLAY COOLDOWN ANOMALI BERAT 180 DETIK (PERSISTEN SERVER-SIDE)
+       ==================================================================== -->
+  <div id="cooldownOverlay" class="cooldown-overlay hidden">
+    <div class="cooldown-card">
+      <div class="cooldown-badge">MODE TENANG &amp; KETELITIAN</div>
+      <h2 class="cooldown-title">Mari Tenang Sejenak Sebelum Melanjutkan</h2>
+      <p id="cooldownMessageText" class="cooldown-desc">
+        Sistem mendeteksi beberapa jawaban dipilih terlalu cepat secara berurutan. Gunakan waktu jeda ini untuk menarik napas dan bersiap membaca soal dengan lebih teliti.
+      </p>
+      <div class="cooldown-timers-grid">
+        <div class="cooldown-timer-box">
+          <span class="timer-label">Waktu Tunggu Ketelitian</span>
+          <span id="cooldownCountdownText" class="timer-value timer-amber">03:00</span>
+        </div>
+        <div class="cooldown-timer-box">
+          <span class="timer-label">Sisa Waktu Ujian Segmen</span>
+          <span id="cooldownExamRemainingText" class="timer-value timer-blue">--:--</span>
+        </div>
+      </div>
+      <div class="cooldown-notice">
+        Waktu ujian tetap berjalan selama masa tunggu. Setelah hitung mundur selesai, Anda akan diarahkan kembali ke soal terakhir untuk memeriksa jawaban.
+      </div>
+      <button type="button" id="cooldownResumeBtn" class="btn btn-primary btn-block btn-lg hidden" onclick="StudentExam.resumeAfterCooldown()">
+        Lanjutkan Mengerjakan Soal
+      </button>
+    </div>
+  </div>
+
+  <!-- ====================================================================
+       CONTAINER UTAMA APLIKASI (TARGET FULLSCREEN)
+       ==================================================================== -->
+  <div id="appRootContainer" class="app-root">
+
+    <!-- MODAL LIGHTBOX ZOOM GAMBAR SOAL (AMAN DI DALAM FULLSCREEN) -->
+    <div id="imageZoomModal" class="image-zoom-backdrop hidden" onclick="ImageZoomModal.handleBackdropClick(event)">
+      <div class="image-zoom-toolbar">
+        <span class="image-zoom-title">Pratinjau Perbesar Gambar Soal</span>
+        <div class="image-zoom-controls">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="ImageZoomModal.changeZoom(-0.25)">Perkecil (-)</button>
+          <button type="button" id="imageZoomScaleLabel" class="btn btn-secondary btn-sm" onclick="ImageZoomModal.resetZoom()">100%</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="ImageZoomModal.changeZoom(0.25)">Perbesar (+)</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="ImageZoomModal.close()">Tutup &times;</button>
+        </div>
+      </div>
+      <div class="image-zoom-stage">
+        <img id="imageZoomTarget" src="" alt="Zoom Gambar Soal" class="image-zoom-element">
+      </div>
+    </div>
+    <!-- HEADER UMUM (TAMPIL DI LOGIN, VERIFIKASI, & DASHBOARD SISWA) -->
+    <header id="publicTopHeader" class="top-header">
+      <div class="header-brand">
+        <div class="brand-logo">TKA</div>
+        <div class="brand-text">
+          <h1 id="headerWebsiteName" class="brand-title">RUANG LATIHAN TKA SD</h1>
+          <p id="headerSchoolSubtitle" class="brand-subtitle">Platform Latihan Mandiri Kelas 6 SD</p>
+        </div>
+      </div>
+      <div id="headerRightActions" class="header-actions">
+        <button type="button" id="switchAdminModeBtn" class="btn btn-outline btn-sm" onclick="AppRouter.switchView('VIEW_ADMIN_LOGIN')">
+          Panel Guru / Admin
+        </button>
+      </div>
+    </header>
+
+    <!-- ==================================================================
+         VIEW 1: HALAMAN LOGIN SISWA PERTAMA (DENGAN TOKEN OTOMATIS 15 MENIT)
+         ================================================================== -->
+    <main id="VIEW_STUDENT_LOGIN" class="view-section">
+      <div class="auth-wrapper">
+        <div class="card auth-card">
+          <div class="card-badge-top">TAHAP 1 DARI 2 — LOGIN PESERTA</div>
+          <h2 class="card-title">Selamat Datang, Peserta TKA!</h2>
+          <p class="card-subtitle">Masukkan Username dan Password yang telah diberikan oleh Bapak/Ibu Guru.</p>
+
+          <!-- Kotak Token Akses Otomatis 15 Menit -->
+          <div class="token-banner">
+            <div class="token-banner-left">
+              <span class="token-label">TOKEN AKSES OTOMATIS</span>
+              <div class="token-code-row">
+                <span id="displayPublicTokenCode" class="token-code-digits">------</span>
+                <button type="button" id="btnRefreshToken" class="btn-chip" onclick="StudentAuth.refreshAccessToken(true)" title="Perbarui Token">
+                  <span class="btn-chip-spinner" aria-hidden="true"></span>
+                  <span id="btnRefreshTokenLabel">Perbarui</span>
+                </button>
+              </div>
+            </div>
+            <div class="token-banner-right">
+              <span class="token-timer-label">Berlaku:</span>
+              <span id="displayTokenCountdown" class="token-timer-digits">15:00</span>
+            </div>
+          </div>
+
+          <form id="studentLoginForm" onsubmit="StudentAuth.submitLogin(event)" autocomplete="off">
+            <div class="form-group">
+              <label class="form-label" for="loginUsernameInput">Username Peserta</label>
+              <input type="text" id="loginUsernameInput" name="tka_u_nosave" class="form-control no-autofill" placeholder="Ketik username Anda" required autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" readonly onfocus="this.removeAttribute('readonly')" data-lpignore="true" data-form-type="other">
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="loginPasswordInput">Password</label>
+              <div class="password-input-group">
+                <input type="password" id="loginPasswordInput" name="tka_p_nosave" class="form-control no-autofill" placeholder="Ketik password Anda" required autocomplete="new-password" readonly onfocus="this.removeAttribute('readonly')" data-lpignore="true" data-form-type="other">
+                <button type="button" id="toggleStuPassBtn" class="password-toggle-btn" onclick="StudentAuth.togglePasswordVisibility('loginPasswordInput', 'toggleStuPassBtn')">
+                  Lihat
+                </button>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="loginTokenInput">Ketik Token Akses (Lihat Kode di Atas)</label>
+              <input type="text" id="loginTokenInput" name="tka_t_nosave" class="form-control token-input-field" placeholder="Ketik sendiri 6 karakter token di atas" required maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false">
+              <span class="form-hint">Ketik kode token secara mandiri untuk melatih fokus dan ketelitian sebelum mulai.</span>
+            </div>
+
+            <div id="studentLoginErrorBox" class="inline-alert inline-alert-danger hidden"></div>
+
+            <button type="submit" id="studentLoginSubmitBtn" class="btn btn-primary btn-block btn-lg">
+              Masuk ke Verifikasi Identitas
+            </button>
+          </form>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================================================================
+         VIEW 2: HALAMAN VERIFIKASI IDENTITAS KEDUA (CASE-SENSITIVE & DD/MM/YYYY)
+         ================================================================== -->
+    <main id="VIEW_STUDENT_VERIFY" class="view-section hidden">
+      <div class="container">
+        <div class="verify-and-leaderboard-grid">
+          <div class="card auth-card" style="max-width:100%;">
+          <div class="card-badge-top badge-amber">TAHAP 2 DARI 2 — KETELITIAN DATA DIRI</div>
+          <h2 class="card-title">VERIFIKASI IDENTITAS PESERTA</h2>
+          <p class="card-subtitle">
+            Periksa data diri Anda di bawah ini. Jika sudah benar, ketik ulang <strong>Nama Lengkap</strong>, <strong>Tempat Lahir</strong>, dan pilih <strong>Tanggal Lahir</strong> sama persis (termasuk huruf besar/kecil).
+          </p>
+
+          <!-- Data diri lengkap peserta (untuk dicocokkan) -->
+          <div id="verifyProfileCard" class="verify-profile-card">
+            <div class="verify-profile-loading"><span class="btn-chip-spinner" style="display:inline-block;"></span> Memuat data diri...</div>
+          </div>
+
+          <form id="studentVerifyForm" onsubmit="StudentAuth.submitIdentityVerification(event)" autocomplete="off">
+            <div class="form-group">
+              <label class="form-label" for="verifyFullNameInput">1. Nama Lengkap Peserta</label>
+              <input type="text" id="verifyFullNameInput" class="form-control" placeholder="Contoh: Muhammad Rizky Pratama" required autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+              <span class="form-hint">Perhatikan huruf besar pada awal setiap kata nama Anda.</span>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="verifyBirthPlaceInput">2. Tempat Lahir</label>
+              <input type="text" id="verifyBirthPlaceInput" class="form-control" placeholder="Contoh: Bogor" required autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+            </div>
+
+            <div class="form-group">
+              <label class="form-label">3. Tanggal Lahir</label>
+              <div class="dob-dropdown-grid">
+                <div>
+                  <label class="form-sublabel" for="verifyDobDay">Tanggal</label>
+                  <select id="verifyDobDay" class="form-control" onchange="StudentAuth.updateSelectedDobPreview()" required></select>
+                </div>
+                <div>
+                  <label class="form-sublabel" for="verifyDobMonth">Bulan</label>
+                  <select id="verifyDobMonth" class="form-control" onchange="StudentAuth.updateSelectedDobPreview()" required></select>
+                </div>
+                <div>
+                  <label class="form-sublabel" for="verifyDobYear">Tahun</label>
+                  <select id="verifyDobYear" class="form-control" onchange="StudentAuth.updateSelectedDobPreview()" required></select>
+                </div>
+              </div>
+              <div class="dob-preview-chip">
+                Tanggal Terpilih (DD/MM/YYYY): <strong id="verifyDobPreviewText">--/--/----</strong>
+              </div>
+            </div>
+
+            <div id="studentVerifyErrorBox" class="inline-alert inline-alert-danger hidden"></div>
+
+            <div class="btn-stack-mobile">
+              <button type="submit" id="studentVerifySubmitBtn" class="btn btn-primary btn-block btn-lg">
+                Verifikasi &amp; Buka Dashboard
+              </button>
+              <button type="button" class="btn btn-secondary btn-block" onclick="StudentAuth.logout('BATAL_VERIFIKASI')">
+                Keluar / Ganti Akun
+              </button>
+            </div>
+          </form>
+        </div>
+
+          <!-- Kolom Leaderboard Top 5 yang langsung terlihat setelah input Username &amp; Password -->
+          <div class="card">
+            <div class="card-badge-top badge-teal">PERINGKAT PESERTA TERBAIK</div>
+            <h3 class="card-title">Leaderboard Top 5 Sebelum Mulai</h3>
+            <p class="card-subtitle">Nilai di sini adalah nilai <strong>tertinggi</strong> peserta minggu ini. Jika namamu belum ada, nilai tertinggimu belum melampaui daftar ini. Ayo berlatih!</p>
+            <div class="lb-reset-note">🔄 Leaderboard direset setiap <strong>Senin pukul 00.00 WIB</strong>. Semua hasil latihanmu tetap tersimpan di Riwayat.</div>
+            <div class="leaderboard-header lb-header-math" style="padding:10px 14px;margin-bottom:8px;">
+              <h3 style="font-size:0.98rem;">TOP 5 NUMERASI</h3>
+            </div>
+            <div id="verifyLeaderboardMathContainer" class="leaderboard-list mb-12"></div>
+            <div class="leaderboard-header lb-header-bin" style="padding:10px 14px;margin-bottom:8px;">
+              <h3 style="font-size:0.98rem;">TOP 5 LITERASI</h3>
+            </div>
+            <div id="verifyLeaderboardBinContainer" class="leaderboard-list"></div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================================================================
+         VIEW 3: DASHBOARD SISWA (PROGRES, BADGES, REKOMENDASI, MULAI/LANJUT)
+         ================================================================== -->
+    <main id="VIEW_STUDENT_DASHBOARD" class="view-section hidden">
+      <div class="container">
+        <!-- Banner Sapaan Siswa -->
+        <div class="welcome-hero">
+          <div class="welcome-hero-text">
+            <span class="welcome-pill">Halo, Semangat Belajar!</span>
+            <h2 id="dashStudentGreeting" class="welcome-name">Halo, Peserta!</h2>
+            <p id="dashStudentClassInfo" class="welcome-meta">Siap berlatih Tes Kemampuan Akademik hari ini?</p>
+          </div>
+          <div class="welcome-hero-actions">
+            <button type="button" id="dashStartOrResumeBtn" class="btn btn-accent btn-lg" onclick="StudentDashboard.handlePrimaryExamAction()">
+              Mulai Latihan TKA
+            </button>
+            <button type="button" class="btn btn-outline-light" onclick="StudentAuth.logout('USER_LOGOUT')">
+              Keluar
+            </button>
+            <div id="dashDailyQuota" class="daily-quota-pill hidden"></div>
+          </div>
+        </div>
+
+        <!-- Banner Peringatan Jika Ada Ujian Belum Selesai -->
+        <div id="dashActiveExamBanner" class="active-exam-banner hidden">
+          <div class="active-exam-info">
+            <strong>Sesi Latihan Sedang Berlangsung!</strong>
+            <p id="dashActiveExamDesc">Anda memiliki latihan yang belum selesai. Klik tombol Lanjutkan Ujian untuk meneruskan dari nomor terakhir.</p>
+          </div>
+          <button type="button" class="btn btn-primary" onclick="StudentDashboard.openExamPreparation(true)">
+            Lanjutkan Ujian Sekarang
+          </button>
+        </div>
+
+        <!-- Kartu Statistik Ringkas Siswa -->
+        <div class="stats-grid-4">
+          <div class="stat-card">
+            <span class="stat-label">Total Latihan Selesai</span>
+            <strong id="dashTotalExamsCount" class="stat-value">0</strong>
+            <span class="stat-foot">Sesi latihan tuntas</span>
+          </div>
+          <div class="stat-card stat-card-blue">
+            <span class="stat-label">Nilai Numerasi Terakhir</span>
+            <strong id="dashLastMathScore" class="stat-value">-</strong>
+            <span class="stat-foot">Skala 0 – 100</span>
+          </div>
+          <div class="stat-card stat-card-teal">
+            <span class="stat-label">Nilai Literasi Terakhir</span>
+            <strong id="dashLastBinScore" class="stat-value">-</strong>
+            <span class="stat-foot">Skala 0 – 100</span>
+          </div>
+          <div class="stat-card stat-card-amber">
+            <span class="stat-label">Status Giliran Mapel</span>
+            <strong id="dashNextSubjectStatus" class="stat-value-sm">Bebas Pilih</strong>
+            <span class="stat-foot">Aturan latihan berimbang</span>
+          </div>
+        </div>
+
+        <!-- Navigasi Cepat Menu Siswa -->
+        <div class="student-quick-nav">
+          <button type="button" class="btn btn-primary" onclick="StudentDashboard.handlePrimaryExamAction()">
+            Mulai / Lanjutkan Latihan TKA
+          </button>
+          <button type="button" class="btn btn-secondary" onclick="StudentDashboard.openResultsView()">
+            Riwayat Hasil &amp; Pembahasan
+          </button>
+          <button type="button" class="btn btn-secondary" onclick="StudentDashboard.openLeaderboardView()">
+            Leaderboard Top 5
+          </button>
+        </div>
+
+        <!-- Baris Grafik Perkembangan Nilai & Rekomendasi Latihan Ulang -->
+        <div class="dashboard-two-col">
+          <div class="card">
+            <h3 class="section-heading">Grafik Perkembangan Nilai Inti</h3>
+            <p class="section-sub">Perkembangan capaian latihan Numerasi dan Literasi Anda dari waktu ke waktu.</p>
+            <div id="dashProgressionChartWrap" class="chart-box"></div>
+          </div>
+
+          <div class="card">
+            <h3 class="section-heading">Rekomendasi Latihan &amp; Penghargaan</h3>
+            <div id="dashRecommendationsList" class="recommendations-list"></div>
+            <hr class="divider">
+            <h4 class="sub-heading">Penghargaan Progres Belajar</h4>
+            <div id="dashBadgesGrid" class="badges-grid"></div>
+          </div>
+        </div>
+        <!-- Kolom Leaderboard Top 5 Langsung di Laman Peserta Sebelum Mulai -->
+        <div class="card mt-20">
+          <div class="section-top-bar" style="margin-bottom:12px;">
+            <div>
+              <h3 class="section-heading">Kolom Leaderboard Top 5 Peserta Terbaik</h3>
+              <p id="dashLeaderboardRuleText" class="section-sub" style="margin-bottom:0;">Nilai di sini adalah nilai tertinggi peserta minggu ini. Jika namamu belum muncul, artinya nilai tertinggimu belum melampaui daftar ini.</p>
+            </div>
+            <button type="button" class="btn btn-outline btn-sm" onclick="StudentDashboard.openLeaderboardView()">Lihat Halaman Penuh &rarr;</button>
+          </div>
+          <div class="lb-reset-note">🔄 Leaderboard direset setiap <strong>Senin pukul 00.00 WIB</strong>. Semua hasil latihanmu tetap tersimpan di Riwayat.</div>
+          <div class="dashboard-two-col">
+            <div>
+              <div class="leaderboard-header lb-header-math">
+                <h3>TOP 5 NUMERASI</h3>
+                <span>Kualitas Nilai &amp; Konsistensi</span>
+              </div>
+              <div id="dashLeaderboardMathContainer" class="leaderboard-list"></div>
+            </div>
+            <div>
+              <div class="leaderboard-header lb-header-bin">
+                <h3>TOP 5 LITERASI</h3>
+                <span>Kualitas Nilai &amp; Konsistensi</span>
+              </div>
+              <div id="dashLeaderboardBinContainer" class="leaderboard-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================================================================
+         VIEW 4: PERSIAPAN SEBELUM UJIAN & AKTIVASI FULLSCREEN WAJIB
+         ================================================================== -->
+    <main id="VIEW_EXAM_PREP" class="view-section hidden">
+      <div class="container container-narrow">
+        <!-- Penjelasan Segmen 1 (tampil setelah layar penuh aktif, sebelum waktu berjalan) -->
+        <div id="prepSeg1IntroCard" class="card hidden">
+          <div class="card-badge-top">TAHAP PERTAMA — SEGMEN 1</div>
+          <h2 class="card-title">Segmen 1: Latihan Soal Awal</h2>
+          <p class="card-subtitle">Sebelum masuk Soal Inti, kamu akan mengerjakan latihan pemanasan singkat terlebih dahulu.</p>
+          <div class="prep-rules-box">
+            <ul>
+              <li><strong>Isi:</strong> <span id="seg1IntroCount">5</span> soal acak dari Numerasi dan Literasi.</li>
+              <li><strong>Waktu:</strong> <span id="seg1IntroDur">10</span> menit. Waktu mulai berjalan setelah kamu menekan tombol <em>Mulai Segmen 1</em>.</li>
+              <li><strong>Tujuan:</strong> membiasakan cara memilih jawaban, menandai ragu-ragu, dan berpindah nomor soal.</li>
+              <li><strong>Nilai:</strong> nilai Segmen 1 hanya untuk latihan dan tidak memengaruhi Leaderboard.</li>
+              <li>Setelah Segmen 1 selesai, kamu memilih <strong>Numerasi</strong> atau <strong>Literasi</strong> untuk Soal Inti (Segmen 2).</li>
+            </ul>
+          </div>
+          <div class="btn-stack-mobile mt-16">
+            <button type="button" id="startSeg1FromIntroBtn" class="btn btn-primary btn-block btn-lg" onclick="StudentExam.proceedFromPrepToExam()">Mulai Segmen 1</button>
+            <button type="button" class="btn btn-secondary btn-block" onclick="StudentExam.hideSeg1Intro()">Kembali ke Petunjuk</button>
+          </div>
+        </div>
+
+        <div id="prepMainCard" class="card">
+          <div class="card-badge-top">PERSIAPAN PELAKSANAAN LATIHAN TKA</div>
+          <h2 class="card-title">Petunjuk &amp; Aturan Kedisiplinan Ujian</h2>
+          <p class="card-subtitle">Bacalah petunjuk berikut dengan saksama sebelum mengaktifkan layar penuh dan memulai latihan.</p>
+
+          <div class="prep-segments-list">
+            <div class="prep-segment-item">
+              <div class="prep-seg-num">Segmen 1</div>
+              <div class="prep-seg-body">
+                <strong>Latihan Soal Awal (<span id="prepSeg1Dur">10</span> Menit)</strong>
+                <p>Membiasakan cara memilih jawaban dan navigasi nomor soal. Nilai segmen ini tidak memengaruhi Leaderboard.</p>
+              </div>
+            </div>
+            <div class="prep-segment-item">
+              <div class="prep-seg-num">Segmen 2</div>
+              <div class="prep-seg-body">
+                <strong>Soal Inti TKA — 30 Soal (<span id="prepSeg2Dur">60</span> Menit)</strong>
+                <p>Diawali 20 Pilihan Ganda Tunggal, lalu 10 Pilihan Ganda Kompleks (bisa lebih dari satu jawaban benar, atau memilih Benar/Salah). Anda memilih Numerasi atau Literasi setelah Segmen 1 selesai.</p>
+              </div>
+            </div>
+            <div class="prep-segment-item">
+              <div class="prep-seg-num">Segmen 3</div>
+              <div class="prep-seg-body">
+                <strong>Survei Karakter &amp; Lingkungan Belajar (<span id="prepSeg3Dur">15</span> Menit)</strong>
+                <p>Berisi pertanyaan sikap dan kebiasaan belajar sehari-hari.</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="prep-rules-box">
+            <h4>Aturan Penting Selama Mengerjakan:</h4>
+            <ul>
+              <li><strong>Kewajiban Menjawab:</strong> Seluruh soal wajib dijawab jika ingin mengakhiri segmen sebelum waktu habis.</li>
+              <li><strong>Penyimpanan Otomatis (Autosave):</strong> Setiap jawaban yang dipilih langsung tersimpan otomatis ke server.</li>
+              <li><strong>Layar Penuh &amp; Larangan Pindah Tab:</strong> Selama ujian aktif, keluar dari layar penuh (Fullscreen) atau berpindah aplikasi/tab akan memicu peringatan dan mengembalikan Anda ke halaman login (waktu ujian tetap berjalan).</li>
+              <li><strong>Menjawab dengan Teliti:</strong> Menjawab terlalu cepat secara beruntun tanpa membaca soal akan memicu pengingat hingga masa tenang 3 menit.</li>
+            </ul>
+          </div>
+
+          <!-- Status Kompatibilitas & Aktivasi Fullscreen -->
+          <div id="prepFullscreenStatusBox" class="fullscreen-status-box">
+            <div class="fs-status-indicator">
+              <span id="prepFsDot" class="status-dot dot-red"></span>
+              <strong id="prepFsStatusTitle">Status Layar Penuh: Belum Aktif</strong>
+            </div>
+            <p id="prepFsStatusDesc" class="text-muted">
+              Tekan tombol <strong>Aktifkan Mode Ujian Fullscreen</strong> di bawah ini terlebih dahulu sebelum tombol Mulai Ujian dapat ditekan.
+            </p>
+          </div>
+
+          <div class="btn-stack-mobile mt-16">
+            <button type="button" id="activateFullscreenBtn" class="btn btn-warning btn-block btn-lg" onclick="StudentExam.activateExamFullscreen()">
+              AKTIFKAN MODE UJIAN FULLSCREEN
+            </button>
+            <button type="button" id="confirmStartExamBtn" class="btn btn-primary btn-block btn-lg" onclick="StudentExam.proceedFromPrepToExam()" disabled>
+              Mulai / Lanjutkan Ujian Sekarang
+            </button>
+            <button type="button" class="btn btn-secondary btn-block" onclick="AppRouter.switchView('VIEW_STUDENT_DASHBOARD')">
+              Kembali ke Dashboard
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================================================================
+         VIEW 5: RUANG UJIAN AKTIF (SEGMEN 1, JEDA ANTARSEGMEN, SEGMEN 2, SEGMEN 3)
+         ================================================================== -->
+    <main id="VIEW_EXAM_ROOM" class="view-section hidden">
+      <!-- Top Bar Fokus Ujian (Sticky di Smartphone & Desktop) -->
+      <div class="exam-topbar">
+        <div class="exam-topbar-left">
+          <span id="examTopSegmentBadge" class="exam-seg-badge">SEGMEN 1</span>
+          <div class="exam-subject-pkg">
+            <strong id="examTopSubjectTitle">Latihan Soal Awal</strong>
+            <span id="examTopPackageSubtitle" class="exam-pkg-sub">Pengenalan Navigasi</span>
+          </div>
+        </div>
+
+        <div class="exam-topbar-center">
+          <div id="examAutosavePill" class="autosave-pill autosave-saved" onclick="StudentExam.toggleLampLegend()" title="Ketuk untuk melihat arti warna lampu">
+            <span id="examAutosaveDot" class="autosave-dot"></span>
+            <span id="examAutosaveText">Tersimpan</span>
+            <span class="lamp-info-icon">?</span>
+          </div>
+          <div id="examLampLegend" class="lamp-legend hidden" onclick="StudentExam.toggleLampLegend()">
+            <div class="lamp-legend-title">Arti warna lampu</div>
+            <div class="lamp-legend-row"><span class="lamp-dot lamp-green"></span><span><strong>Hijau</strong> — jawaban sudah tersimpan di server. Aman.</span></div>
+            <div class="lamp-legend-row"><span class="lamp-dot lamp-yellow"></span><span><strong>Kuning/oranye</strong> — sedang menyimpan. Tetap lanjut mengerjakan.</span></div>
+            <div class="lamp-legend-row"><span class="lamp-dot lamp-red"></span><span><strong>Merah</strong> — internet terputus/lambat. Jawaban aman di HP dan dikirim otomatis saat sinyal kembali.</span></div>
+            <div class="lamp-legend-close">Ketuk untuk menutup</div>
+          </div>
+        </div>
+
+        <div class="exam-topbar-right">
+          <div class="exam-timer-pill" id="examTimerContainer">
+            <span class="timer-icon-label">Sisa Waktu</span>
+            <strong id="examCountdownDisplay" class="exam-countdown-digits">--:--</strong>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW 5A: AREA MENGERJAKAN SOAL AKTIF -->
+      <div id="examActiveWorkArea" class="exam-workspace">
+        <div class="exam-main-column">
+          <!-- Bar Info Nomor Soal & Pengatur Ukuran Huruf (Sangat membantu di layar HP) -->
+          <div class="question-header-bar">
+            <div class="question-number-info">
+              <span>SOAL NOMOR</span>
+              <strong id="examCurrentNumberBadge" class="q-num-circle">1</strong>
+              <span class="text-muted">dari <strong id="examTotalQuestionsText">30</strong></span>
+            </div>
+            <div class="question-type-and-tools">
+              <span id="examQuestionTypeBadge" class="q-type-chip">Pilihan Ganda</span>
+              <div class="font-zoom-group" title="Ukuran Teks Soal">
+                <button type="button" class="btn-zoom" onclick="StudentExam.setFontSize('sm')">A-</button>
+                <button type="button" class="btn-zoom" onclick="StudentExam.setFontSize('md')">A</button>
+                <button type="button" class="btn-zoom" onclick="StudentExam.setFontSize('lg')">A+</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Kartu Soal & Pilihan Jawaban -->
+          <div id="examQuestionContentCard" class="card question-card font-scale-md">
+            <!-- Wacana / Stimulus Bacaan atau Gambar -->
+            <div id="examStimulusBox" class="question-stimulus-box hidden"></div>
+            <div id="examImageWrap" class="question-image-wrap hidden">
+              <img id="examQuestionImage" src="" alt="Ilustrasi Soal" class="question-img zoomable-img" onclick="ImageZoomModal.open(this.src)">
+              <div class="image-zoom-hint-row">
+                <button type="button" class="btn-image-zoom-trigger" onclick="ImageZoomModal.open(document.getElementById('examQuestionImage').src)">
+                  &#128269; Perbesar Gambar Soal (Zoom)
+                </button>
+              </div>
+            </div>
+
+            <!-- Teks Pertanyaan -->
+            <div id="examQuestionPrompt" class="question-prompt-text"></div>
+
+            <!-- Wadah Pilihan Jawaban Dinamis (PG Tunggal, PGK Checkbox, PGK Kategori, atau Survei) -->
+            <div id="examOptionsContainer" class="question-options-container"></div>
+          </div>
+
+          <!-- Bar Navigasi Bawah Soal (Ramah Jempol di Smartphone) -->
+          <div class="exam-bottom-action-bar">
+            <button type="button" id="examPrevBtn" class="btn btn-secondary nav-action-btn" onclick="StudentExam.navigateRelative(-1)">
+              &larr; Sebelumnya
+            </button>
+
+            <button type="button" id="examDoubtBtn" class="btn btn-doubt nav-action-btn" onclick="StudentExam.toggleCurrentDoubtFlag()">
+              <span id="examDoubtCheckIcon">&#9675;</span> Ragu-ragu
+            </button>
+
+            <button type="button" id="examMobileDrawerBtn" class="btn btn-outline nav-action-btn mobile-only-btn" onclick="StudentExam.toggleMobilePaletteDrawer()">
+              Daftar Nomor
+            </button>
+
+            <button type="button" id="examNextBtn" class="btn btn-primary nav-action-btn" onclick="StudentExam.navigateRelative(1)">
+              Berikutnya &rarr;
+            </button>
+          </div>
+        </div>
+
+        <!-- Panel Navigasi Nomor Soal (Sidebar di Desktop, Bottom-Sheet Drawer di Smartphone) -->
+        <aside id="examPaletteSidebar" class="exam-palette-sidebar">
+          <div class="palette-header">
+            <h4>Navigasi Nomor Soal</h4>
+            <button type="button" class="btn-close-drawer mobile-only-btn" onclick="StudentExam.toggleMobilePaletteDrawer()">Tutup &times;</button>
+          </div>
+
+          <div class="palette-legend">
+            <span class="legend-item"><i class="leg-box leg-answered"></i> Dijawab</span>
+            <span class="legend-item"><i class="leg-box leg-doubt"></i> Ragu-ragu</span>
+            <span class="legend-item"><i class="leg-box leg-active"></i> Aktif</span>
+            <span class="legend-item"><i class="leg-box leg-empty"></i> Belum</span>
+          </div>
+
+          <div id="examQuestionNumberGrid" class="question-number-grid"></div>
+
+          <div class="palette-footer">
+            <div id="examAnsweredCounterText" class="palette-progress-text">Terjawab: 0 / 30</div>
+            <button type="button" id="examPaletteContinueBtn" class="btn btn-primary btn-block btn-lg mb-8" onclick="StudentExam.continueFromPalette()">
+              Lanjutkan &rarr;
+            </button>
+            <button type="button" id="examSubmitSegmentBtn" class="btn btn-success btn-block btn-lg" onclick="StudentExam.confirmManualSubmitSegment()">
+              Selesaikan Segmen
+            </button>
+          </div>
+        </aside>
+      </div>
+
+      <!-- SUB-VIEW 5B: LAYAR JEDA ANTARSEGMEN 1 KE 2 & PEMILIHAN MATA PELAJARAN -->
+      <div id="examIntersegment1To2Area" class="container container-narrow hidden">
+        <div class="card mt-24">
+          <div class="card-badge-top badge-teal">JEDA ANTARSEGMEN — TIMER SEGMEN 2 BELUM BERJALAN</div>
+          <h2 class="card-title">LATIHAN AWAL SELESAI</h2>
+          <p class="card-subtitle">
+            Kerja bagus! Anda telah menyelesaikan Segmen 1 (Nilai Latihan Awal: <strong id="breakSeg1ScoreText">0</strong>). Sekarang saatnya memasuki <strong>Segmen 2: Soal Inti TKA (30 Soal, 60 Menit)</strong>.
+          </p>
+
+          <div id="breakSubjectRuleBanner" class="inline-alert inline-alert-info"></div>
+
+          <h3 class="section-heading mt-16">Pilih Mata Pelajaran Soal Inti:</h3>
+          <div id="breakSubjectCardsContainer" class="subject-choice-grid"></div>
+
+          <div id="breakManualPackageWrap" class="form-group mt-16 hidden">
+            <label class="form-label" for="breakPackageSelect">Pilih Paket Soal:</label>
+            <select id="breakPackageSelect" class="form-control"></select>
+          </div>
+
+          <button type="button" id="startSegmen2Btn" class="btn btn-primary btn-block btn-lg mt-20" onclick="StudentExam.startSegment2WithSelectedSubject()">
+            Mulai Segmen 2 (Soal Inti 60 Menit)
+          </button>
+        </div>
+      </div>
+
+      <!-- SUB-VIEW 5C: LAYAR JEDA ANTARSEGMEN 2 KE 3 (MENUJU SURVEI KARAKTER) -->
+      <div id="examIntersegment2To3Area" class="container container-narrow hidden">
+        <div class="card mt-24">
+          <div class="card-badge-top badge-purple">TAHAP AKHIR — SEGMEN 3 SURVEI</div>
+          <h2 class="card-title">SOAL INTI SELESAI DIKERJAKAN</h2>
+          <p class="card-subtitle">
+            Seluruh jawaban Soal Inti Anda telah tersimpan dengan aman. Tahap terakhir adalah mengisi <strong>Segmen 3: Survei Karakter dan Lingkungan Belajar (<span class="seg3-dur-text">20</span> Menit)</strong>.
+          </p>
+          <div class="prep-rules-box">
+            <p>Pilihlah jawaban yang paling menggambarkan kebiasaan dan pengalaman belajar Anda sehari-hari secara jujur.</p>
+          </div>
+          <button type="button" id="startSegmen3Btn" class="btn btn-primary btn-block btn-lg mt-16" onclick="StudentExam.startSegment3Survey()">
+            Lanjut ke Segmen 3 (Survei <span class="seg3-dur-text">20</span> Menit)
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================================================================
+         VIEW 6: HASIL UJIAN & PEMBAHASAN SOAL SISWA
+         ================================================================== -->
+    <main id="VIEW_STUDENT_RESULTS" class="view-section hidden">
+      <div class="container">
+        <div class="section-top-bar">
+          <div>
+            <h2 id="resultsPageTitle" class="page-title">Riwayat Latihan Saya</h2>
+            <p id="resultsPageSub" class="text-muted">Ketuk salah satu latihan untuk melihat nilai lengkap dan pembahasannya.</p>
+          </div>
+          <button type="button" class="btn btn-secondary" onclick="StudentDashboard.loadDashboard()">
+            &larr; Kembali ke Dashboard
+          </button>
+        </div>
+
+        <div id="studentResultDetailContainer"></div>
+
+        <div id="studentHistoryCard" class="card mt-20">
+          <h3 class="section-heading">Daftar Riwayat Seluruh Latihan Anda</h3>
+          <div class="history-legend">
+            <span><b class="hl-b">B</b> = Benar</span>
+            <span><b class="hl-s">S</b> = Salah</span>
+            <span><b class="hl-k">K</b> = Kosong (tidak dijawab)</span>
+          </div>
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Waktu Selesai</th>
+                  <th>Mata Pelajaran</th>
+                  <th>Paket</th>
+                  <th>Skor Latihan Awal</th>
+                  <th>Nilai Inti (TKA)</th>
+                  <th>Benar / Salah / Kosong</th>
+                  <th>Nilai Survei</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="studentHistoryTableBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================================================================
+         VIEW 7: LEADERBOARD TOP 5 (MATEMATIKA & BAHASA INDONESIA TERPISAH)
+         ================================================================== -->
+    <main id="VIEW_LEADERBOARD" class="view-section hidden">
+      <div class="container">
+        <div class="section-top-bar">
+          <div>
+            <h2 class="page-title">Leaderboard Top 5 Peserta Terbaik</h2>
+            <div class="lb-reset-note">🔄 Leaderboard direset setiap <strong>Senin pukul 00.00 WIB</strong>. Semua hasil latihanmu tetap tersimpan di Riwayat.</div>
+            <p id="leaderboardRuleSubtitle" class="text-muted">Nilai di sini adalah nilai tertinggi peserta minggu ini. Jika namamu belum muncul, artinya nilai tertinggimu belum melampaui daftar ini.</p>
+          </div>
+          <button type="button" class="btn btn-secondary" onclick="StudentDashboard.loadDashboard()">
+            &larr; Kembali ke Dashboard
+          </button>
+        </div>
+
+        <div class="dashboard-two-col">
+          <div class="card">
+            <div class="leaderboard-header lb-header-math">
+              <h3>TOP 5 NUMERASI</h3>
+              <span>Kualitas Nilai &amp; Konsistensi</span>
+            </div>
+            <div id="leaderboardMathContainer" class="leaderboard-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="leaderboard-header lb-header-bin">
+              <h3>TOP 5 LITERASI</h3>
+              <span>Kualitas Nilai &amp; Konsistensi</span>
+            </div>
+            <div id="leaderboardBinContainer" class="leaderboard-list"></div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================================================================
+         VIEW 8: HALAMAN LOGIN ADMIN
+         ================================================================== -->
+    <main id="VIEW_ADMIN_LOGIN" class="view-section hidden">
+      <div class="auth-wrapper">
+        <div class="card auth-card">
+          <div class="card-badge-top badge-dark">AKSES KHUSUS GURU &amp; ADMINISTRATOR</div>
+          <h2 class="card-title">Masuk Portal Admin TKA SD</h2>
+          <p class="card-subtitle">Cukup masukkan Password Administrator untuk membuka Panel Pengelolaan Bank Soal &amp; Nilai.</p>
+
+          <form id="adminLoginForm" onsubmit="AdminApp.submitAdminLogin(event)" autocomplete="off">
+            <div class="form-group">
+              <label class="form-label" for="adminPasswordInput">Password Admin</label>
+              <div class="password-input-group">
+                <input type="password" id="adminPasswordInput" class="form-control" placeholder="Masukkan Password Admin" required autocomplete="off">
+                <button type="button" id="toggleAdmPassBtn" class="password-toggle-btn" onclick="StudentAuth.togglePasswordVisibility('adminPasswordInput', 'toggleAdmPassBtn')">
+                  Lihat
+                </button>
+              </div>
+            </div>
+            <div id="adminLoginErrorBox" class="inline-alert inline-alert-danger hidden"></div>
+            <div class="btn-stack-mobile">
+              <button type="submit" class="btn btn-primary btn-block btn-lg">Masuk ke Dashboard Admin</button>
+              <button type="button" class="btn btn-secondary btn-block" onclick="AppRouter.switchView('VIEW_STUDENT_LOGIN')">
+                &larr; Kembali ke Halaman Siswa
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================================================================
+         VIEW 9: PANEL DASHBOARD ADMIN (13 MENU LENGKAP DENGAN SIDEBAR RESPONSIF)
+         ================================================================== -->
+    <div id="VIEW_ADMIN_PANEL" class="admin-layout hidden">
+      <!-- Topbar Mobile untuk Admin -->
+      <div class="admin-mobile-topbar">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="AdminApp.toggleMobileSidebar()">
+          &#9776; Menu Admin
+        </button>
+        <strong id="adminMobileHeaderTitle">Dashboard Admin</strong>
+        <button type="button" class="btn btn-outline btn-sm" onclick="AdminApp.logoutAdmin()">Keluar</button>
+      </div>
+
+      <!-- Sidebar Navigasi Admin (dikelompokkan, klik grup untuk membuka) -->
+      <aside id="adminSidebar" class="admin-sidebar">
+        <div class="admin-sidebar-brand">
+          <div class="brand-logo">ADM</div>
+          <div>
+            <strong>PANEL ADMIN TKA</strong>
+            <span id="adminSidebarUserLabel" class="sidebar-sub">Administrator</span>
+          </div>
+        </div>
+
+        <nav class="admin-nav-list">
+          <button type="button" class="admin-nav-btn active" data-tab="TAB_BERANDA" onclick="AdminApp.openTab('TAB_BERANDA')"><span class="nav-ico">🏠</span>Beranda</button>
+          <button type="button" class="admin-nav-btn" data-tab="TAB_MONITOR" onclick="AdminApp.openTab('TAB_MONITOR')"><span class="nav-ico">📡</span>Monitor Peserta</button>
+
+          <details class="nav-group">
+            <summary><span class="nav-ico">👥</span>Siswa</summary>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_SISWA" onclick="AdminApp.openTab('TAB_SISWA')">Data Siswa</button>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_IMPORT_SISWA" onclick="AdminApp.openTab('TAB_IMPORT_SISWA')">Import Siswa</button>
+          </details>
+
+          <details class="nav-group">
+            <summary><span class="nav-ico">📚</span>Soal &amp; Paket</summary>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_BANK_SOAL" onclick="AdminApp.openTab('TAB_BANK_SOAL')">Bank Soal</button>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_IMPORT_SOAL" onclick="AdminApp.openTab('TAB_IMPORT_SOAL')">Import Soal</button>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_PAKET_UJIAN" onclick="AdminApp.openTab('TAB_PAKET_UJIAN')">Paket Ujian</button>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_PRATINJAU" onclick="AdminApp.openTab('TAB_PRATINJAU')">Pratinjau Soal</button>
+          </details>
+
+          <details class="nav-group">
+            <summary><span class="nav-ico">📊</span>Hasil &amp; Laporan</summary>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_HASIL" onclick="AdminApp.openTab('TAB_HASIL')">Hasil Ujian</button>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_ANALISIS" onclick="AdminApp.openTab('TAB_ANALISIS')">Analisis</button>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_LEADERBOARD" onclick="AdminApp.openTab('TAB_LEADERBOARD')">Leaderboard</button>
+          </details>
+
+          <details class="nav-group">
+            <summary><span class="nav-ico">⚙️</span>Sistem</summary>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_LOG" onclick="AdminApp.openTab('TAB_LOG')">Catatan Aktivitas</button>
+            <button type="button" class="admin-nav-btn nav-sub" data-tab="TAB_PENGATURAN" onclick="AdminApp.openTab('TAB_PENGATURAN')">Pengaturan</button>
+          </details>
+        </nav>
+
+        <div class="admin-sidebar-footer">
+          <button type="button" class="btn btn-secondary btn-block btn-sm" onclick="AdminApp.logoutAdmin()">
+            Keluar dari Admin
+          </button>
+        </div>
+      </aside>
+
+      <!-- Konten Utama Admin (Diisi Dinamis oleh scripts-admin.js) -->
+      <main id="adminMainContent" class="admin-main-content"></main>
+    </div>
+
+  </div>
+
+  <script src="gas-adapter.js"></script>
+  <script src="scripts.js"></script>
+  <script src="scripts-admin.js"></script>
+</body>
+</html>
