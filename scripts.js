@@ -24,8 +24,15 @@
       allowMobileViewportFallback: true,
       monitoringPollSeconds: 25,
       showScoreAfterExam: true,
-      allowReviewDiscussion: true
+      allowReviewDiscussion: true,
+      batchSaveEnabled: true,
+      batchSaveIntervalMs: 4500,
+      batchSaveMaxItems: 5,
+      adaptiveHeartbeatEnabled: true,
+      entranceQueueEnabled: false,
+      entranceQueueMaxPerMin: 20
     },
+    guardHints: null,
     serverTimeOffsetMs: 0,
     accessToken: null,
     tokenTimerInterval: null,
@@ -287,7 +294,8 @@
      ========================================================================== */
   function callServerRpc(methodName, argsArray, options) {
     var opts = options || {};
-    var maxRetries = opts.retries !== undefined ? opts.retries : 1;
+    var maxRetries = opts.retries !== undefined ? opts.retries : 2;
+    var skipLatencyTrack = Boolean(opts.skipLatencyTrack) || methodName === 'adminRunLoadTestProbe';
 
     var pendingId = StuckLoadingGuard.begin(methodName);
     return new Promise(function(resolve, reject) {
@@ -298,17 +306,39 @@
           return;
         }
 
+        var t0 = new Date().getTime();
         var runner = google.script.run
           .withSuccessHandler(function(res) {
             StuckLoadingGuard.end(pendingId);
+            var elapsedMs = new Date().getTime() - t0;
+            try {
+              if (!skipLatencyTrack && typeof StudentExam !== 'undefined') {
+                if (typeof StudentExam.noteClientLatency_ === 'function') {
+                  StudentExam.noteClientLatency_(elapsedMs, false);
+                }
+                if (res && res.guardHints && typeof StudentExam.applyGuardHints_ === 'function') {
+                  StudentExam.applyGuardHints_(res.guardHints);
+                }
+              }
+            } catch (eLat) {}
             try { inspectForcedStudentLogout(res, argsArray); } catch (eGuard) {}
             resolve(res);
           })
           .withFailureHandler(function(err) {
+            var elapsedMs = new Date().getTime() - t0;
+            try {
+              if (!skipLatencyTrack && typeof StudentExam !== 'undefined' && typeof StudentExam.noteClientLatency_ === 'function') {
+                StudentExam.noteClientLatency_(elapsedMs, true);
+              }
+            } catch (eLat2) {}
             if (tryCount < maxRetries) {
+              // Percobaan ulang dengan jeda melebar + jeda acak (exponential backoff + jitter)
+              // agar semua siswa tidak menembak server lagi di detik yang sama
+              var baseDelay = Math.min(8000, Math.round(900 * Math.pow(1.8, tryCount)));
+              var jitter = Math.floor(Math.random() * 800);
               setTimeout(function() {
                 attempt(tryCount + 1);
-              }, 1200 * (tryCount + 1));
+              }, baseDelay + jitter);
             } else {
               StuckLoadingGuard.end(pendingId);
               reject(err);
@@ -355,7 +385,7 @@
      dipindahkan ke dalam elemen fullscreen, dan dikembalikan saat fullscreen selesai.
      ========================================================================== */
   var OverlayHost = {
-    overlayIds: ['globalLoader', 'toastContainer', 'customModalBackdrop', 'cooldownOverlay', 'idleWarningOverlay'],
+    overlayIds: ['globalLoader', 'toastContainer', 'customModalBackdrop', 'cooldownOverlay', 'entranceQueueOverlay', 'idleWarningOverlay'],
 
     getHost: function() {
       return document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement || document.body;
@@ -751,6 +781,9 @@
           document.getElementById('headerSchoolSubtitle').textContent = res.config.schoolSubtitle;
           document.title = res.config.websiteName;
         }
+        if (res.guardHints && typeof StudentExam !== 'undefined' && typeof StudentExam.applyGuardHints_ === 'function') {
+          StudentExam.applyGuardHints_(res.guardHints);
+        }
 
         StudentAuth.populateDobDropdowns();
 
@@ -940,14 +973,97 @@
       }
     },
 
-    submitLogin: function(event, forceTakeover) {
+    entranceQueuePending: null,
+    entranceQueueInterval: null,
+
+    openEntranceQueueOverlay: function(queueInfo, creds) {
+      this.entranceQueuePending = {
+        ticket: (queueInfo && queueInfo.ticket) || '',
+        creds: creds
+      };
+
+      var overlay = document.getElementById('entranceQueueOverlay');
+      var msgEl = document.getElementById('entranceQueueMessage');
+      var posEl = document.getElementById('entranceQueuePositionText');
+      var cdEl = document.getElementById('entranceQueueCountdownText');
+
+      if (msgEl && queueInfo && queueInfo.message) msgEl.textContent = queueInfo.message;
+      if (posEl) posEl.textContent = '#' + ((queueInfo && queueInfo.position) || 1);
+
+      var pollSec = Math.max(4, parseInt((queueInfo && queueInfo.pollAfterSec) || '7', 10));
+      var remSec = pollSec;
+      if (cdEl) cdEl.textContent = formatSecondsMMSS(remSec);
+      if (overlay) overlay.classList.remove('hidden');
+
+      if (this.entranceQueueInterval) clearInterval(this.entranceQueueInterval);
+      this.entranceQueueInterval = setInterval(function() {
+        remSec--;
+        if (cdEl) cdEl.textContent = formatSecondsMMSS(Math.max(0, remSec));
+        if (remSec <= 0) {
+          clearInterval(StudentAuth.entranceQueueInterval);
+          StudentAuth.entranceQueueInterval = null;
+          StudentAuth.pollEntranceQueueNow_();
+        }
+      }, 1000);
+    },
+
+    pollEntranceQueueNow_: function() {
+      var st = this.entranceQueuePending;
+      if (!st) return;
+      var msgEl = document.getElementById('entranceQueueMessage');
+      if (msgEl) msgEl.textContent = 'Memeriksa giliran masuk Anda...';
+
+      callServerRpc('checkEntranceQueueStatus', [st.ticket], { retries: 1 })
+        .then(function(res) {
+          if (!StudentAuth.entranceQueuePending) return;
+          if (res && res.ready) {
+            var creds = StudentAuth.entranceQueuePending.creds;
+            var tkt = StudentAuth.entranceQueuePending.ticket;
+            StudentAuth.hideEntranceQueueOverlay_();
+            StudentAuth.submitLogin(null, creds.forceTakeover, tkt, creds);
+            return;
+          }
+          StudentAuth.openEntranceQueueOverlay({
+            ticket: (res && res.ticket) || st.ticket,
+            position: (res && res.position) || 1,
+            pollAfterSec: (res && res.pollAfterSec) || (6 + Math.floor(Math.random() * 5)),
+            message: (res && res.message) || 'Masih menunggu giliran masuk. Tetap di halaman ini ya.'
+          }, st.creds);
+        })
+        .catch(function() {
+          if (!StudentAuth.entranceQueuePending) return;
+          StudentAuth.openEntranceQueueOverlay({
+            ticket: st.ticket,
+            position: 1,
+            pollAfterSec: 7 + Math.floor(Math.random() * 5),
+            message: 'Jaringan sedang sibuk, mencoba periksa giliran lagi secara otomatis...'
+          }, st.creds);
+        });
+    },
+
+    hideEntranceQueueOverlay_: function() {
+      if (this.entranceQueueInterval) {
+        clearInterval(this.entranceQueueInterval);
+        this.entranceQueueInterval = null;
+      }
+      var overlay = document.getElementById('entranceQueueOverlay');
+      if (overlay) overlay.classList.add('hidden');
+    },
+
+    cancelEntranceQueue: function() {
+      this.entranceQueuePending = null;
+      this.hideEntranceQueueOverlay_();
+      UIToast.show('Antrean masuk dibatalkan.', 'info');
+    },
+
+    submitLogin: function(event, forceTakeover, queueTicket, queuedCreds) {
       if (event && event.preventDefault) event.preventDefault();
       var errBox = document.getElementById('studentLoginErrorBox');
       errBox.classList.add('hidden');
 
-      var username = document.getElementById('loginUsernameInput').value.trim();
-      var password = document.getElementById('loginPasswordInput').value;
-      var tokenCode = document.getElementById('loginTokenInput').value.trim().toUpperCase();
+      var username = queuedCreds ? queuedCreds.username : document.getElementById('loginUsernameInput').value.trim();
+      var password = queuedCreds ? queuedCreds.password : document.getElementById('loginPasswordInput').value;
+      var tokenCode = queuedCreds ? queuedCreds.accessToken : document.getElementById('loginTokenInput').value.trim().toUpperCase();
 
       if (!username || !password) {
         errBox.textContent = 'Username dan password wajib diisi.';
@@ -968,11 +1084,21 @@
         accessToken: tokenCode,
         userAgent: navigator.userAgent,
         deviceId: getOrCreateDeviceId(),
-        forceTakeover: Boolean(forceTakeover)
+        forceTakeover: Boolean(forceTakeover),
+        queueTicket: queueTicket || ''
       }])
         .then(function(res) {
           UILoader.hide();
           ButtonBusy.stop('studentLoginSubmitBtn');
+          if (res && !res.ok && res.code === 'ENTRANCE_QUEUED') {
+            StudentAuth.openEntranceQueueOverlay(res.queue || {}, {
+              username: username,
+              password: password,
+              accessToken: tokenCode,
+              forceTakeover: Boolean(forceTakeover)
+            });
+            return;
+          }
           if (res && !res.ok && res.code === 'ACTIVE_ON_OTHER_DEVICE') {
             UIModal.confirm(
               'Akun Sedang Dipakai di Perangkat Lain',
@@ -986,6 +1112,8 @@
             return;
           }
           if (!res || !res.ok) {
+            StudentAuth.entranceQueuePending = null;
+            StudentAuth.hideEntranceQueueOverlay_();
             if (res && res.freshToken) {
               StudentAuth.applyTokenToUI(res.freshToken);
             }
@@ -994,6 +1122,8 @@
             return;
           }
 
+          StudentAuth.entranceQueuePending = null;
+          StudentAuth.hideEntranceQueueOverlay_();
           AppState.sessionToken = res.sessionToken; // hanya di memori (hilang saat refresh)
           StudentAuth.cachedVerifyProfile = (res.user && res.user.profile) || null;
           document.getElementById('loginPasswordInput').value = '';
@@ -2338,7 +2468,39 @@
     saveInflight: {},     // key -> clientVersion yang sedang dikirim
     saveRetryTimer: null,
     saveRetryDelayMs: 3000,
+    batchFlushTimer: null,
+    batchDelayMs: 4500,
+    currentHeartbeatSec: 25,
+    clientSlowStrikes: 0,
     saveListenersBound: false,
+
+    applyGuardHints_: function(hints) {
+      if (!hints || typeof hints !== 'object') return;
+      AppState.guardHints = hints;
+      if (AppState.config.adaptiveHeartbeatEnabled !== false) {
+        if (hints.recommendedHeartbeatSec) {
+          this.currentHeartbeatSec = Math.min(90, Math.max(15, parseInt(hints.recommendedHeartbeatSec, 10) || 25));
+        }
+        if (hints.recommendedBatchDelayMs) {
+          this.batchDelayMs = Math.min(12000, Math.max(2000, parseInt(hints.recommendedBatchDelayMs, 10) || 4500));
+        }
+      }
+    },
+
+    noteClientLatency_: function(elapsedMs, isError) {
+      if (AppState.config.adaptiveHeartbeatEnabled === false) return;
+      var baseSec = Math.max(15, AppState.config.monitoringPollSeconds || 25);
+      if (isError || elapsedMs >= 3800) {
+        this.clientSlowStrikes = Math.min(4, this.clientSlowStrikes + 1);
+        var mult = this.clientSlowStrikes >= 2 ? 2.8 : 1.8;
+        this.currentHeartbeatSec = Math.min(90, Math.max(this.currentHeartbeatSec, Math.round(baseSec * mult)));
+      } else if (elapsedMs <= 1600 && this.clientSlowStrikes > 0) {
+        this.clientSlowStrikes--;
+        if (this.clientSlowStrikes === 0 && (!AppState.guardHints || AppState.guardHints.serverLoadLevel === 'NORMAL')) {
+          this.currentHeartbeatSec = baseSec;
+        }
+      }
+    },
 
     getAnswerBackupKey_: function(ujianId) {
       return 'TKA_SD_AUTOSAVE_' + ujianId;
@@ -2374,8 +2536,8 @@
       if (this.saveListenersBound) return;
       this.saveListenersBound = true;
       window.addEventListener('online', function() {
-        StudentExam.saveRetryDelayMs = 3000;
-        StudentExam.processSaveQueue();
+        StudentExam.saveRetryDelayMs = 2500;
+        StudentExam.processSaveQueue(true);
       });
       window.addEventListener('offline', function() {
         if (StudentExam.getPendingSaveCount() > 0) StudentExam.setAutosaveIndicator('OFFLINE');
@@ -2407,8 +2569,34 @@
       backup[key] = payload;
       this.writeAnswerBackup_(payload.ujianId, backup);
 
-      this.setAutosaveIndicator(navigator.onLine === false ? 'OFFLINE' : 'SAVING');
-      this.processSaveQueue();
+      if (navigator.onLine === false) {
+        this.setAutosaveIndicator('OFFLINE');
+        return;
+      }
+
+      // Pengaman #1: Kirim jawaban bergelombang (batch) untuk meringankan Spreadsheet
+      var useBatch = AppState.config.batchSaveEnabled !== false;
+      var maxItems = Math.max(2, parseInt(AppState.config.batchSaveMaxItems || '5', 10));
+      var queuedCount = Object.keys(this.saveQueue).length;
+
+      if (!useBatch || queuedCount >= maxItems) {
+        this.setAutosaveIndicator('SAVING');
+        this.processSaveQueue(true);
+      } else {
+        this.setAutosaveIndicator('BATCH');
+        this.scheduleBatchFlush_();
+      }
+    },
+
+    scheduleBatchFlush_: function() {
+      if (this.batchFlushTimer) clearTimeout(this.batchFlushTimer);
+      var baseDelay = Math.max(2000, parseInt(this.batchDelayMs || AppState.config.batchSaveIntervalMs || '4500', 10));
+      // Tambah sedikit jeda acak 0-600 ms agar siswa tidak mengirim bersamaan di detik yang sama
+      var jitter = Math.floor(Math.random() * 600);
+      this.batchFlushTimer = setTimeout(function() {
+        StudentExam.batchFlushTimer = null;
+        StudentExam.processSaveQueue(true);
+      }, baseDelay + jitter);
     },
 
     markAnswerSaved_: function(payload) {
@@ -2440,32 +2628,130 @@
 
     scheduleSaveRetry_: function() {
       if (this.saveRetryTimer) return;
-      var delay = this.saveRetryDelayMs;
-      this.saveRetryDelayMs = Math.min(20000, Math.round(this.saveRetryDelayMs * 1.6));
+      // Percobaan ulang dengan jeda melebar + jeda acak (jitter) agar tidak tabrakan serentak
+      var jitter = Math.floor(Math.random() * 1400);
+      var delay = this.saveRetryDelayMs + jitter;
+      this.saveRetryDelayMs = Math.min(22000, Math.round(this.saveRetryDelayMs * 1.65));
       this.saveRetryTimer = setTimeout(function() {
         StudentExam.saveRetryTimer = null;
-        StudentExam.processSaveQueue();
+        StudentExam.processSaveQueue(true);
       }, delay);
     },
 
-    processSaveQueue: function() {
-      // Tanpa sesi login (misal dikeluarkan / pindah perangkat): cadangan tetap di perangkat,
-      // pengiriman dilanjutkan setelah siswa login kembali.
+    processSaveQueue: function(forceFlush) {
       if (!AppState.sessionToken) return;
+      if (forceFlush && this.batchFlushTimer) {
+        clearTimeout(this.batchFlushTimer);
+        this.batchFlushTimer = null;
+      }
+
       var keys = Object.keys(this.saveQueue);
       if (keys.length === 0) {
         if (this.getPendingSaveCount() === 0) this.setAutosaveIndicator('SAVED');
         return;
       }
 
-      for (var i = 0; i < keys.length; i++) {
-        var key = keys[i];
-        if (this.saveInflight[key]) continue; // satu permintaan per soal, sisanya menunggu
-        var payload = this.saveQueue[key];
-        delete this.saveQueue[key];
-        this.saveInflight[key] = payload.clientVersion;
-        this.sendAnswerPayload_(key, payload);
+      var useBatch = AppState.config.batchSaveEnabled !== false;
+      if (!useBatch) {
+        for (var i = 0; i < keys.length; i++) {
+          var key = keys[i];
+          if (this.saveInflight[key]) continue;
+          var payload = this.saveQueue[key];
+          delete this.saveQueue[key];
+          this.saveInflight[key] = payload.clientVersion;
+          this.setAutosaveIndicator('SAVING');
+          this.sendAnswerPayload_(key, payload);
+        }
+        return;
       }
+
+      // Kelompokkan jawaban siap kirim per (ujianId, segmen) lalu kirim sekali jalan via saveAnswersBatch
+      var groups = {};
+      var maxPerBatch = Math.max(5, parseInt(AppState.config.batchSaveMaxItems || '5', 10));
+      for (var g = 0; g < keys.length; g++) {
+        var qKey = keys[g];
+        if (this.saveInflight[qKey]) continue;
+        var item = this.saveQueue[qKey];
+        var grpKey = item.ujianId + '|' + item.segmen;
+        if (!groups[grpKey]) groups[grpKey] = { ujianId: item.ujianId, segmen: item.segmen, entries: [] };
+        if (groups[grpKey].entries.length >= maxPerBatch) continue;
+        delete this.saveQueue[qKey];
+        this.saveInflight[qKey] = item.clientVersion;
+        groups[grpKey].entries.push({ key: qKey, payload: item });
+      }
+
+      var grpKeys = Object.keys(groups);
+      if (grpKeys.length === 0) return;
+
+      this.setAutosaveIndicator('SAVING');
+      for (var m = 0; m < grpKeys.length; m++) {
+        var grp = groups[grpKeys[m]];
+        this.sendAnswerBatch_(grp.ujianId, grp.segmen, grp.entries);
+      }
+    },
+
+    sendAnswerBatch_: function(ujianId, segmen, entries) {
+      var items = [];
+      for (var i = 0; i < entries.length; i++) items.push(entries[i].payload);
+
+      callServerRpc('saveAnswersBatch', [AppState.sessionToken, {
+        ujianId: ujianId,
+        segmen: segmen,
+        items: items
+      }], { retries: 1 })
+        .then(function(res) {
+          for (var c = 0; c < entries.length; c++) delete StudentExam.saveInflight[entries[c].key];
+
+          if (res && res.ok) {
+            StudentExam.saveRetryDelayMs = 3000;
+            for (var s = 0; s < entries.length; s++) {
+              StudentExam.markAnswerSaved_(entries[s].payload);
+            }
+            if (res.anomaly) {
+              if (res.anomaly.level === 'LIGHT') {
+                UIModal.warning('Peringatan Ketelitian Menjawab', res.anomaly.message);
+              } else if (res.anomaly.level === 'HEAVY' && res.anomaly.cooldown) {
+                StudentExam.activateCooldownOverlay(res.anomaly.cooldown, res.anomaly.message);
+              }
+            }
+            if (Object.keys(StudentExam.saveQueue).length > 0) {
+              StudentExam.processSaveQueue(true);
+            } else if (StudentExam.getPendingSaveCount() === 0) {
+              StudentExam.setAutosaveIndicator('SAVED');
+            }
+            return;
+          }
+
+          if (res && res.code === 'SEGMENT_EXPIRED') {
+            StudentExam.dropSegmentFromQueue_(ujianId, segmen);
+            for (var e1 = 0; e1 < entries.length; e1++) StudentExam.markAnswerSaved_(entries[e1].payload);
+            StudentExam.processSaveQueue(true);
+            StudentExam.refreshStateFromServer();
+            return;
+          }
+          if (res && res.code === 'IN_COOLDOWN') {
+            for (var e2 = 0; e2 < entries.length; e2++) StudentExam.markAnswerSaved_(entries[e2].payload);
+            if (res.cooldown) StudentExam.activateCooldownOverlay(res.cooldown, res.message);
+            StudentExam.processSaveQueue(true);
+            return;
+          }
+          if (res && res.code === 'EXAM_NOT_FOUND') {
+            for (var e3 = 0; e3 < entries.length; e3++) StudentExam.markAnswerSaved_(entries[e3].payload);
+            StudentExam.processSaveQueue(true);
+            return;
+          }
+
+          // Gagal sementara -> kembalikan ke antrean & jadwalkan retry jeda acak
+          for (var r = 0; r < entries.length; r++) {
+            StudentExam.requeueFailedPayload_(entries[r].key, entries[r].payload);
+          }
+        })
+        .catch(function() {
+          for (var c2 = 0; c2 < entries.length; c2++) {
+            delete StudentExam.saveInflight[entries[c2].key];
+            StudentExam.requeueFailedPayload_(entries[c2].key, entries[c2].payload);
+          }
+        });
     },
 
     sendAnswerPayload_: function(key, payload) {
@@ -2477,7 +2763,6 @@
             StudentExam.saveRetryDelayMs = 3000;
             StudentExam.markAnswerSaved_(payload);
 
-            // Cek apakah terdapat respons deteksi anomali menjawab terlalu cepat
             if (res.anomaly) {
               if (res.anomaly.level === 'LIGHT') {
                 UIModal.warning('Peringatan Ketelitian Menjawab', res.anomaly.message);
@@ -2485,31 +2770,29 @@
                 StudentExam.activateCooldownOverlay(res.anomaly.cooldown, res.anomaly.message);
               }
             }
-            StudentExam.processSaveQueue();
+            StudentExam.processSaveQueue(true);
             return;
           }
 
           if (res && res.code === 'SEGMENT_EXPIRED') {
-            // Segmen sudah dikunci server: jawaban segmen ini tidak bisa dikirim lagi
             StudentExam.dropSegmentFromQueue_(payload.ujianId, payload.segmen);
             StudentExam.markAnswerSaved_(payload);
-            StudentExam.processSaveQueue();
+            StudentExam.processSaveQueue(true);
             StudentExam.refreshStateFromServer();
             return;
           }
           if (res && res.code === 'IN_COOLDOWN') {
             StudentExam.markAnswerSaved_(payload);
             if (res.cooldown) StudentExam.activateCooldownOverlay(res.cooldown, res.message);
-            StudentExam.processSaveQueue();
+            StudentExam.processSaveQueue(true);
             return;
           }
           if (res && res.code === 'EXAM_NOT_FOUND') {
             StudentExam.markAnswerSaved_(payload);
-            StudentExam.processSaveQueue();
+            StudentExam.processSaveQueue(true);
             return;
           }
 
-          // Kegagalan lain (misal sesi sementara bermasalah): simpan kembali ke antrean
           StudentExam.requeueFailedPayload_(key, payload);
         })
         .catch(function() {
@@ -2520,7 +2803,6 @@
 
     requeueFailedPayload_: function(key, payload) {
       if (!AppState.sessionToken) return;
-      // Jangan timpa jawaban yang lebih baru yang masuk antrean selama permintaan berjalan
       if (!this.saveQueue[key] || (this.saveQueue[key].clientVersion || 0) < payload.clientVersion) {
         this.saveQueue[key] = payload;
       }
@@ -2549,14 +2831,11 @@
         var p = backup[keys[i]];
         var sameSegment = Number(p.segmen) === Number(examState.segmenAktif) && validIds[p.soalId];
         if (!sameSegment) {
-          // Segmen lama sudah dikunci server -> cadangan tidak diperlukan lagi
           if (Number(p.segmen) < Number(examState.segmenAktif)) { delete backup[keys[i]]; changed = true; }
           continue;
         }
         var serverItem = savedMap[p.soalId];
         var serverVersion = serverItem ? (serverItem.version || 0) : 0;
-        // Jangan menimpa jawaban yang lebih baru di server (misal siswa sudah
-        // melanjutkan ujian dari perangkat lain setelah cadangan ini dibuat)
         var serverNewer = serverItem && serverItem.savedAtMs && p.clientSavedAtMs &&
           serverItem.savedAtMs > p.clientSavedAtMs;
         if ((p.clientVersion || 0) > serverVersion && !serverNewer) {
@@ -2575,7 +2854,7 @@
         this.bindAutosaveListeners_();
         UIToast.show(restored + ' jawaban yang belum terkirim berhasil dipulihkan dan sedang disimpan ulang.', 'info', 4000);
         this.setAutosaveIndicator('SAVING');
-        this.processSaveQueue();
+        this.processSaveQueue(true);
       }
     },
 
@@ -2586,13 +2865,14 @@
       var self = this;
       var startedAt = new Date().getTime();
       this.saveRetryDelayMs = 1500;
+      if (this.batchFlushTimer) { clearTimeout(this.batchFlushTimer); this.batchFlushTimer = null; }
       if (this.saveRetryTimer) { clearTimeout(this.saveRetryTimer); this.saveRetryTimer = null; }
-      this.processSaveQueue();
+      this.processSaveQueue(true);
       (function waitLoop() {
         var pending = self.getPendingSaveCount();
         if (pending === 0) { callback(true); return; }
         if (new Date().getTime() - startedAt >= maxWaitMs) { callback(false); return; }
-        if (!self.saveRetryTimer && Object.keys(self.saveQueue).length > 0) self.processSaveQueue();
+        if (!self.saveRetryTimer && Object.keys(self.saveQueue).length > 0) self.processSaveQueue(true);
         setTimeout(waitLoop, 400);
       })();
     },
@@ -2608,7 +2888,10 @@
       if (!pill || !text) return;
       var pending = this.getPendingSaveCount();
 
-      if (status === 'SAVING') {
+      if (status === 'BATCH') {
+        pill.className = 'autosave-pill autosave-batch';
+        text.textContent = 'Siap kirim (' + pending + ')...';
+      } else if (status === 'SAVING') {
         pill.className = 'autosave-pill autosave-saving';
         text.textContent = pending > 1 ? 'Menyimpan ' + pending + ' jawaban...' : 'Menyimpan...';
       } else if (status === 'OFFLINE') {
@@ -3121,18 +3404,37 @@
     },
 
     startHeartbeatLoop: function() {
-      if (this.heartbeatInterval) clearInterval(this.heartbeatInterval);
-      var intervalMs = Math.max(15, AppState.config.monitoringPollSeconds || 25) * 1000;
+      if (this.heartbeatInterval) {
+        clearTimeout(this.heartbeatInterval);
+        this.heartbeatInterval = null;
+      }
+      var baseSec = Math.max(15, AppState.config.monitoringPollSeconds || 25);
+      if (!this.currentHeartbeatSec || this.currentHeartbeatSec < baseSec) {
+        this.currentHeartbeatSec = baseSec;
+      }
+      this.scheduleNextHeartbeat_();
+      this.startIdleWatch_();
+    },
 
-      this.heartbeatInterval = setInterval(function() {
+    scheduleNextHeartbeat_: function() {
+      if (this.heartbeatInterval) clearTimeout(this.heartbeatInterval);
+      var baseSec = Math.max(15, AppState.config.monitoringPollSeconds || 25);
+      var sec = (AppState.config.adaptiveHeartbeatEnabled !== false)
+        ? Math.min(90, Math.max(baseSec, this.currentHeartbeatSec || baseSec))
+        : baseSec;
+      // Tambah jeda acak ±15% agar sinyal aktif seluruh siswa tersebar merata
+      var jitterFactor = 0.85 + (Math.random() * 0.30);
+      var delayMs = Math.round(sec * 1000 * jitterFactor);
+
+      this.heartbeatInterval = setTimeout(function() {
+        StudentExam.heartbeatInterval = null;
         if (AppState.currentView !== 'VIEW_EXAM_ROOM' || !StudentExam.currentState) return;
-        // Coba kirim ulang jawaban yang tertunda bersamaan dengan heartbeat
-        if (StudentExam.getPendingSaveCount() > 0 && !StudentExam.saveRetryTimer) {
-          StudentExam.processSaveQueue();
+        if (StudentExam.getPendingSaveCount() > 0 && !StudentExam.saveRetryTimer && !StudentExam.batchFlushTimer) {
+          StudentExam.processSaveQueue(true);
         }
         StudentExam.sendHeartbeatNow_();
-      }, intervalMs);
-      this.startIdleWatch_();
+        StudentExam.scheduleNextHeartbeat_();
+      }, delayMs);
     },
 
     sendHeartbeatNow_: function() {
@@ -3145,8 +3447,8 @@
         segmen: StudentExam.currentState.segmenAktif,
         soalAktifIndex: StudentExam.currentQuestionIndex,
         interacted: interacted
-      }]).catch(function() {
-        if (interacted) StudentExam.interactedSinceBeat = true; // kirim lagi di heartbeat berikutnya
+      }], { retries: 0 }).catch(function() {
+        if (interacted) StudentExam.interactedSinceBeat = true;
       });
     },
 
@@ -3226,13 +3528,21 @@
 
     stopAllExamTimers: function() {
       this.stopSegmentCountdown();
+      if (this.batchFlushTimer) {
+        clearTimeout(this.batchFlushTimer);
+        this.batchFlushTimer = null;
+      }
+      if (this.saveRetryTimer) {
+        clearTimeout(this.saveRetryTimer);
+        this.saveRetryTimer = null;
+      }
       if (this.idleWatchInterval) {
         clearInterval(this.idleWatchInterval);
         this.idleWatchInterval = null;
       }
       this.hideIdleWarning_();
       if (this.heartbeatInterval) {
-        clearInterval(this.heartbeatInterval);
+        clearTimeout(this.heartbeatInterval);
         this.heartbeatInterval = null;
       }
       if (this.cooldownTimerInterval) {
