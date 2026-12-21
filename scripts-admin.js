@@ -2817,32 +2817,97 @@
     },
 
     /* ========================================================================
-       MENU 7: MODE PRATINJAU SOAL ADMIN (PERSIS SEPERTI TAMPILAN PESERTA)
+       MENU 7: MODE PRATINJAU SOAL ADMIN (SOAL INTI & SOAL SURVEI)
        ======================================================================== */
-    renderPratinjauTab: function() {
+    previewMode: 'INTI',
+    previewShowKeys: true,
+    previewFontScale: 'md',
+    surveyPreviewAllItems: [],
+    surveyPreviewFiltered: [],
+    surveyPreviewIndex: 0,
+    surveyPreviewFilter: { kategori: '', jenis: '', status: 'AKTIF' },
+
+    renderPratinjauTab: function(initialMode) {
+      if (initialMode === 'INTI' || initialMode === 'SURVEI') {
+        this.previewMode = initialMode;
+      }
       var container = document.getElementById('adminMainContent');
+      var isSurvey = (this.previewMode === 'SURVEI');
+
+      container.innerHTML =
+        '<div class="section-top-bar">' +
+          '<div>' +
+            '<h2 class="page-title">Mode Pratinjau Soal (Simulasi Tampilan Siswa)</h2>' +
+            '<p class="text-muted">Periksa tampilan Soal Inti (Segmen 2) dan Soal Survei (Segmen 3) persis seperti tampilan siswa tanpa membuat data hasil ujian.</p>' +
+          '</div>' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
+            '<button type="button" class="btn ' + (!isSurvey ? 'btn-primary' : 'btn-secondary') + ' btn-sm" onclick="AdminApp.switchPreviewMode_(\'INTI\')">📘 Pratinjau Soal Inti</button>' +
+            '<button type="button" class="btn ' + (isSurvey ? 'btn-primary' : 'btn-secondary') + ' btn-sm" onclick="AdminApp.switchPreviewMode_(\'SURVEI\')">💬 Pratinjau Soal Survei</button>' +
+            '<button type="button" id="previewToggleKeyBtn" class="btn btn-outline btn-sm" onclick="AdminApp.togglePreviewKeyVisibility_()">' +
+              (this.previewShowKeys ? '🙈 Sembunyikan Kunci (Mode Siswa)' : '👁️ Tampilkan Kunci (Mode Guru)') +
+            '</button>' +
+          '</div>' +
+        '</div>' +
+        '<div id="adminPreviewControlBar" class="card mb-12"><p class="text-muted">Memuat pilihan pratinjau...</p></div>' +
+        '<div id="adminPreviewStage"></div>';
+
+      if (isSurvey) this.loadSurveyPreviewData_();
+      else this.loadCorePreviewSelector_();
+    },
+
+    switchPreviewMode_: function(mode) {
+      this.previewMode = (mode === 'SURVEI') ? 'SURVEI' : 'INTI';
+      this.renderPratinjauTab(this.previewMode);
+    },
+
+    togglePreviewKeyVisibility_: function() {
+      this.previewShowKeys = !this.previewShowKeys;
+      var btn = document.getElementById('previewToggleKeyBtn');
+      if (btn) {
+        btn.textContent = this.previewShowKeys
+          ? '🙈 Sembunyikan Kunci (Mode Siswa)'
+          : '👁️ Tampilkan Kunci (Mode Guru)';
+      }
+      if (this.previewMode === 'SURVEI') this.renderCurrentSurveyPreview_();
+      else if (this.currentPreviewData) this.renderCurrentPreviewQuestion();
+    },
+
+    setPreviewFontSize_: function(scale) {
+      this.previewFontScale = scale || 'md';
+      var card = document.getElementById('adminPreviewQuestionCard');
+      if (card) card.className = 'card question-card font-scale-' + this.previewFontScale;
+    },
+
+    formatPreviewStimulus_: function(rawText) {
+      return String(rawText || '')
+        .replace(/\s*¶\s*/g, '\n\n')
+        .replace(/(^|[^:\/])\s*\/\/\s*(?!\/)/g, function(m, pre) { return pre + '\n\n'; });
+    },
+
+    /* ---------- BAGIAN A: PRATINJAU SOAL INTI (SEGMEN 2) ---------- */
+    loadCorePreviewSelector_: function() {
+      var bar = document.getElementById('adminPreviewControlBar');
       callServerRpc('getAvailablePackages', [AppState.adminSessionToken, ''])
         .then(function(res) {
+          if (!bar) return;
           var pkgs = (res && res.packages) || [];
           var opts = '<option value="">-- Pilih Paket Ujian untuk Pratinjau --</option>';
           for (var i = 0; i < pkgs.length; i++) {
-            opts += '<option value="' + pkgs[i].paketId + '">' + escapeHtmlClient(subjLabel(pkgs[i].mataPelajaran) + ' — ' + pkgs[i].namaPaket + ' (' + pkgs[i].statusPaket + ')') + '</option>';
+            opts += '<option value="' + escapeHtmlClient(pkgs[i].paketId) + '">' +
+              escapeHtmlClient(subjLabel(pkgs[i].mataPelajaran) + ' — ' + pkgs[i].namaPaket + ' (' + pkgs[i].statusPaket + ')') +
+              '</option>';
           }
+          bar.innerHTML =
+            '<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">' +
+              '<select id="previewPkgSelect" class="form-control" style="flex:1;">' + opts + '</select>' +
+              '<button type="button" class="btn btn-primary" onclick="AdminApp.loadPackagePreviewData(document.getElementById(\'previewPkgSelect\').value)">Buka Pratinjau Paket</button>' +
+            '</div>';
 
-          container.innerHTML =
-            '<div class="section-top-bar">' +
-              '<div>' +
-                '<h2 class="page-title">Mode Pratinjau Soal (Simulasi Tampilan Siswa)</h2>' +
-                '<p class="text-muted">Periksa tampilan bacaan, gambar, rumus, pilihan jawaban, dan kunci tanpa membuat data hasil ujian siswa.</p>' +
-              '</div>' +
-            '</div>' +
-            '<div class="card mb-12">' +
-              '<div style="display:flex;gap:10px;flex-wrap:wrap;">' +
-                '<select id="previewPkgSelect" class="form-control" style="flex:1;">' + opts + '</select>' +
-                '<button type="button" class="btn btn-primary" onclick="AdminApp.loadPackagePreviewData(document.getElementById(\'previewPkgSelect\').value)">Buka Pratinjau Paket</button>' +
-              '</div>' +
-            '</div>' +
-            '<div id="adminPreviewStage"></div>';
+          if (AdminApp.currentPreviewData && AdminApp.currentPreviewData.packageInfo) {
+            var sel = document.getElementById('previewPkgSelect');
+            if (sel) sel.value = AdminApp.currentPreviewData.packageInfo.paketId;
+            AdminApp.renderCurrentPreviewQuestion();
+          }
         });
     },
 
@@ -2850,6 +2915,11 @@
       if (!paketId) {
         UIModal.warning('Pilih Paket', 'Silakan pilih paket ujian yang ingin dipratinjau.');
         return;
+      }
+      if (this.previewMode !== 'INTI') {
+        this.previewMode = 'INTI';
+        this.currentPreviewData = null;
+        this.renderPratinjauTab('INTI');
       }
       var sel = document.getElementById('previewPkgSelect');
       if (sel) sel.value = paketId;
@@ -2864,12 +2934,15 @@
           }
           AdminApp.currentPreviewData = res;
           AdminApp.currentPreviewIndex = 0;
+          var selAfter = document.getElementById('previewPkgSelect');
+          if (selAfter) selAfter.value = paketId;
           AdminApp.renderCurrentPreviewQuestion();
         });
     },
 
     renderCurrentPreviewQuestion: function() {
       var stage = document.getElementById('adminPreviewStage');
+      if (!stage) return;
       var data = this.currentPreviewData;
       if (!data || !data.questions || data.questions.length === 0) {
         stage.innerHTML = '<div class="card"><p class="text-muted">Paket ini belum memiliki butir soal aktif.</p></div>';
@@ -2879,6 +2952,7 @@
       var idx = this.currentPreviewIndex;
       var q = data.questions[idx];
       var total = data.questions.length;
+      var showKeys = this.previewShowKeys;
 
       var numBtns = '';
       for (var i = 0; i < total; i++) {
@@ -2886,46 +2960,328 @@
         numBtns += '<button type="button" class="q-grid-btn ' + (i === idx ? 'current' : (item.valid ? 'answered' : 'doubt')) + '" onclick="AdminApp.currentPreviewIndex=' + i + ';AdminApp.renderCurrentPreviewQuestion();">' + item.urutanSoal + '</button>';
       }
 
+      var errHtml = (!q.valid && q.errors && q.errors.length > 0)
+        ? '<div class="inline-alert inline-alert-danger" style="margin-top:12px;"><strong>Catatan Validitas Soal Ini:</strong> ' + escapeHtmlClient(q.errors.join(' • ')) + '</div>'
+        : '';
+
+      var keyBoxHtml = showKeys
+        ? '<div style="margin-top:16px;padding:12px;background:#f0fdf4;border:1px solid #86efac;border-radius:10px;font-size:0.9rem;">' +
+            '<strong>Kunci Jawaban Server:</strong> <code>' + escapeHtmlClient(AdminApp.formatKeyForTableDisplay(q)) + '</code><br>' +
+            '<strong>Pembahasan:</strong> ' + escapeHtmlClient(q.pembahasan || '-') +
+          '</div>'
+        : '';
+
       stage.innerHTML =
         '<div class="inline-alert ' + (data.composition.valid ? 'inline-alert-info' : 'inline-alert-danger') + '">' +
           escapeHtmlClient(data.composition.message) +
         '</div>' +
         '<div class="dashboard-two-col">' +
-          '<div class="card">' +
-            '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">' +
+          '<div id="adminPreviewQuestionCard" class="card question-card font-scale-' + this.previewFontScale + '">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">' +
               '<strong>SOAL NOMOR ' + q.urutanSoal + ' DARI ' + total + '</strong>' +
-              '<span class="q-type-chip">' + escapeHtmlClient(q.jenisSoal) + '</span>' +
+              '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                '<span class="q-type-chip">' + escapeHtmlClient(AdminApp.formatQuestionTypeLabel(q.jenisSoal)) + '</span>' +
+                '<div class="font-zoom-group" title="Ukuran Teks Soal">' +
+                  '<button type="button" class="btn-zoom" onclick="AdminApp.setPreviewFontSize_(\'sm\')">A-</button>' +
+                  '<button type="button" class="btn-zoom" onclick="AdminApp.setPreviewFontSize_(\'md\')">A</button>' +
+                  '<button type="button" class="btn-zoom" onclick="AdminApp.setPreviewFontSize_(\'lg\')">A+</button>' +
+                '</div>' +
+              '</div>' +
             '</div>' +
-            (q.stimulus ? '<div class="question-stimulus-box">' + escapeHtmlClient(q.stimulus) + '</div>' : '') +
-(q.urlGambar ? '<div class="question-image-wrap"><img src="' + escapeHtmlClient(q.urlGambar) + '" class="question-img zoomable-img" alt="Gambar Soal" onclick="ImageZoomModal.open(this.src)"><div class="image-zoom-hint-row"><button type="button" class="btn-image-zoom-trigger" onclick="ImageZoomModal.open(\'' + escapeHtmlClient(q.urlGambar) + '\')">&#128269; Perbesar Gambar (Zoom)</button></div></div>' : '') +
+            (q.stimulus ? '<div class="question-stimulus-box">' + escapeHtmlClient(AdminApp.formatPreviewStimulus_(q.stimulus)) + '</div>' : '') +
+            (q.urlGambar ? '<div class="question-image-wrap"><img src="' + escapeHtmlClient(q.urlGambar) + '" class="question-img zoomable-img" alt="Gambar Soal" onclick="ImageZoomModal.open(this.src)"><div class="image-zoom-hint-row"><button type="button" class="btn-image-zoom-trigger" onclick="ImageZoomModal.open(\'' + escapeHtmlClient(q.urlGambar) + '\')">&#128269; Perbesar Gambar (Zoom)</button></div></div>' : '') +
             '<div class="question-prompt-text">' + escapeHtmlClient(q.pertanyaan) + '</div>' +
             '<div id="adminPreviewOptionsBox" class="question-options-container"></div>' +
-            '<div style="margin-top:16px;padding:12px;background:#f0fdf4;border:1px solid #86efac;border-radius:10px;font-size:0.9rem;">' +
-              '<strong>Kunci Jawaban Server:</strong> <code>' + escapeHtmlClient(q.kunciJawaban) + '</code><br>' +
-              '<strong>Pembahasan:</strong> ' + escapeHtmlClient(q.pembahasan || '-') +
-            '</div>' +
+            errHtml + keyBoxHtml +
             '<div style="display:flex;justify-content:space-between;margin-top:16px;">' +
               '<button type="button" class="btn btn-secondary" ' + (idx === 0 ? 'disabled' : '') + ' onclick="AdminApp.currentPreviewIndex--;AdminApp.renderCurrentPreviewQuestion();">&larr; Sebelumnya</button>' +
               '<button type="button" class="btn btn-primary" ' + (idx >= total - 1 ? 'disabled' : '') + ' onclick="AdminApp.currentPreviewIndex++;AdminApp.renderCurrentPreviewQuestion();">Berikutnya &rarr;</button>' +
             '</div>' +
           '</div>' +
           '<div class="card">' +
-            '<h4 style="margin:0 0 12px;">Daftar Nomor Soal Paket</h4>' +
+            '<h4 style="margin:0 0 8px;">Daftar Nomor Soal Paket</h4>' +
+            '<p class="text-muted" style="font-size:0.8rem;margin:0 0 10px;">Hijau = Valid • Kuning = Perlu Diperbaiki</p>' +
             '<div class="question-number-grid">' + numBtns + '</div>' +
           '</div>' +
         '</div>';
 
       var optBox = document.getElementById('adminPreviewOptionsBox');
-      if (q.jenisSoal === 'PG_TUNGGAL' || q.jenisSoal === 'PGK_MCMA') {
-        var letters = ['A', 'B', 'C', 'D', 'E'];
+      var letters = ['A', 'B', 'C', 'D', 'E'];
+      if (q.jenisSoal === 'PG_TUNGGAL') {
+        var singleKey = String(q.kunciJawaban || '').trim().toUpperCase();
         for (var l = 0; l < letters.length; l++) {
           var L = letters[l];
           if (!q['opsi' + L]) continue;
-          optBox.innerHTML += '<div class="option-choice-card"><div class="option-key-badge">' + L + '</div><div class="option-label-text">' + escapeHtmlClient(q['opsi' + L]) + '</div></div>';
+          var isRight = showKeys && (singleKey === L);
+          optBox.innerHTML +=
+            '<div class="option-choice-card' + (isRight ? ' selected' : '') + '">' +
+              '<div class="option-key-badge">' + L + '</div>' +
+              '<div class="option-label-text">' + escapeHtmlClient(q['opsi' + L]) + (isRight ? ' <strong style="color:#16a34a;">★ Kunci</strong>' : '') + '</div>' +
+            '</div>';
+        }
+      } else if (q.jenisSoal === 'PGK_MCMA') {
+        var mcmaKeys = String(q.kunciJawaban || '').toUpperCase().split(/[|,;\-\s]+/).filter(Boolean);
+        optBox.innerHTML = '<div class="answer-type-hint"><span class="mcma-dot-sample"></span> Jawaban benar bisa <strong>lebih dari satu</strong>. Ketuk semua lingkaran yang menurutmu benar.</div>';
+        for (var m = 0; m < letters.length; m++) {
+          var M = letters[m];
+          if (!q['opsi' + M]) continue;
+          var isRightM = showKeys && (mcmaKeys.indexOf(M) !== -1);
+          optBox.innerHTML +=
+            '<div class="option-choice-card mcma-card' + (isRightM ? ' selected' : '') + '">' +
+              '<div class="mcma-circle">' + (isRightM ? '✓' : '') + '</div>' +
+              '<div class="option-label-text"><strong>' + M + '.</strong> ' + escapeHtmlClient(q['opsi' + M]) + (isRightM ? ' <strong style="color:#16a34a;">★ Kunci</strong>' : '') + '</div>' +
+            '</div>';
         }
       } else if (q.jenisSoal === 'PGK_KATEGORI') {
-        StudentExam.renderCategoryOptions(optBox, q, q.kunciJawaban);
+        StudentExam.renderCategoryOptions(optBox, q, showKeys ? q.kunciJawaban : '');
       }
+    },
+
+    /* ---------- BAGIAN B: PRATINJAU SOAL SURVEI (SEGMEN 3) ---------- */
+    validateSurveyItemForPreview_: function(sv) {
+      var errs = [];
+      var opts = Array.isArray(sv.opsiRespon) ? sv.opsiRespon : [];
+      var jenis = String(sv.jenisRespon || 'KASUS').toUpperCase();
+      if (!String(sv.pertanyaan || '').trim()) errs.push('Teks pertanyaan masih kosong.');
+      if (opts.length < 2) errs.push('Pilihan jawaban kurang dari 2.');
+      if (jenis === 'PG_KOMPLEKS') {
+        if (opts.length < 3) errs.push('PG Kompleks survei minimal 3 pilihan.');
+        var bestArr = String(sv.jawabanTerbaik || '').toUpperCase().split(/[|,;\-\s]+/).filter(Boolean);
+        if (bestArr.length < 2 || bestArr.length > 3) {
+          errs.push('PG Kompleks survei wajib memiliki 2–3 jawaban terbaik.');
+        }
+      }
+      return { valid: errs.length === 0, errors: errs };
+    },
+
+    loadSurveyPreviewData_: function() {
+      var bar = document.getElementById('adminPreviewControlBar');
+      var stage = document.getElementById('adminPreviewStage');
+      if (bar) bar.innerHTML = '<p class="text-muted">Mengambil seluruh pertanyaan dari Bank Survei...</p>';
+      if (stage) stage.innerHTML = '';
+
+      UILoader.show('Memuat Pratinjau Soal Survei...', 'Mengambil butir Survei Karakter & Lingkungan Belajar');
+      callServerRpc('adminGetQuestions', [AppState.adminSessionToken, { bankType: 'Survei' }])
+        .then(function(res) {
+          UILoader.hide();
+          if (!res || !res.ok) {
+            if (bar) bar.innerHTML = '<div class="inline-alert inline-alert-danger">' + escapeHtmlClient((res && res.message) || 'Gagal memuat Bank Survei.') + '</div>';
+            return;
+          }
+          var rawList = res.questions || [];
+          for (var i = 0; i < rawList.length; i++) {
+            var chk = AdminApp.validateSurveyItemForPreview_(rawList[i]);
+            rawList[i]._valid = chk.valid;
+            rawList[i]._errors = chk.errors;
+          }
+          AdminApp.surveyPreviewAllItems = rawList;
+          AdminApp.paintSurveyPreviewControls_();
+          AdminApp.applySurveyPreviewFilters_(false);
+        })
+        .catch(function(err) {
+          UILoader.hide();
+          if (bar) bar.innerHTML = '<div class="inline-alert inline-alert-danger">Gagal terhubung: ' + escapeHtmlClient(err.message) + '</div>';
+        });
+    },
+
+    paintSurveyPreviewControls_: function() {
+      var bar = document.getElementById('adminPreviewControlBar');
+      if (!bar) return;
+
+      var all = this.surveyPreviewAllItems || [];
+      var f = this.surveyPreviewFilter;
+      var katSet = {};
+      var katList = [];
+      for (var i = 0; i < all.length; i++) {
+        var k = String(all[i].kategoriSurvei || 'Survei Karakter').trim();
+        if (!katSet[k]) { katSet[k] = true; katList.push(k); }
+      }
+      katList.sort();
+
+      var katOpts = '<option value="">Semua Kategori Survei</option>';
+      for (var j = 0; j < katList.length; j++) {
+        katOpts += '<option value="' + escapeHtmlClient(katList[j]) + '"' + (f.kategori === katList[j] ? ' selected' : '') + '>' + escapeHtmlClient(katList[j]) + '</option>';
+      }
+
+      bar.innerHTML =
+        '<div class="filter-bar-grid" style="margin-bottom:0;align-items:end;">' +
+          '<div>' +
+            '<label class="form-sublabel" for="prevSvKat">Kategori Survei</label>' +
+            '<select id="prevSvKat" class="form-control" onchange="AdminApp.surveyPreviewFilter.kategori=this.value;AdminApp.applySurveyPreviewFilters_(true);">' + katOpts + '</select>' +
+          '</div>' +
+          '<div>' +
+            '<label class="form-sublabel" for="prevSvJenis">Jenis Respon</label>' +
+            '<select id="prevSvJenis" class="form-control" onchange="AdminApp.surveyPreviewFilter.jenis=this.value;AdminApp.applySurveyPreviewFilters_(true);">' +
+              '<option value=""' + (!f.jenis ? ' selected' : '') + '>Semua Jenis Respon</option>' +
+              '<option value="KASUS"' + (f.jenis === 'KASUS' ? ' selected' : '') + '>Pilihan Ganda Kasus</option>' +
+              '<option value="PG_KOMPLEKS"' + (f.jenis === 'PG_KOMPLEKS' ? ' selected' : '') + '>PG Kompleks (2–3 Terbaik)</option>' +
+              '<option value="SKALA_SIKAP"' + (f.jenis === 'SKALA_SIKAP' ? ' selected' : '') + '>Skala Sikap (Setuju)</option>' +
+              '<option value="FREKUENSI"' + (f.jenis === 'FREKUENSI' ? ' selected' : '') + '>Frekuensi (Selalu–Tidak Pernah)</option>' +
+              '<option value="YA_TIDAK"' + (f.jenis === 'YA_TIDAK' ? ' selected' : '') + '>Ya / Tidak</option>' +
+            '</select>' +
+          '</div>' +
+          '<div>' +
+            '<label class="form-sublabel" for="prevSvStatus">Status Butir</label>' +
+            '<select id="prevSvStatus" class="form-control" onchange="AdminApp.surveyPreviewFilter.status=this.value;AdminApp.applySurveyPreviewFilters_(true);">' +
+              '<option value="AKTIF"' + (f.status === 'AKTIF' ? ' selected' : '') + '>Hanya Aktif (Tampil di Ujian)</option>' +
+              '<option value="ALL"' + (f.status === 'ALL' ? ' selected' : '') + '>Semua (Termasuk Nonaktif)</option>' +
+            '</select>' +
+          '</div>' +
+          '<div>' +
+            '<button type="button" class="btn btn-secondary btn-block" onclick="AdminApp.loadSurveyPreviewData_()">Segarkan Bank Survei</button>' +
+          '</div>' +
+        '</div>';
+    },
+
+    applySurveyPreviewFilters_: function(resetIndex) {
+      var all = this.surveyPreviewAllItems || [];
+      var f = this.surveyPreviewFilter;
+      var filtered = [];
+
+      for (var i = 0; i < all.length; i++) {
+        var sv = all[i];
+        var isAktif = String(sv.statusAktif || 'AKTIF').toUpperCase() === 'AKTIF';
+        if (f.status === 'AKTIF' && !isAktif) continue;
+        if (f.kategori && String(sv.kategoriSurvei || '').trim() !== f.kategori) continue;
+        if (f.jenis && String(sv.jenisRespon || '').toUpperCase() !== f.jenis) continue;
+        filtered.push(sv);
+      }
+
+      this.surveyPreviewFiltered = filtered;
+      if (resetIndex || this.surveyPreviewIndex >= filtered.length) {
+        this.surveyPreviewIndex = 0;
+      }
+      this.renderCurrentSurveyPreview_();
+    },
+
+    renderCurrentSurveyPreview_: function() {
+      var stage = document.getElementById('adminPreviewStage');
+      if (!stage) return;
+
+      var all = this.surveyPreviewAllItems || [];
+      var activeTotal = 0;
+      var activePgk = 0;
+      var invalidCount = 0;
+      for (var a = 0; a < all.length; a++) {
+        if (String(all[a].statusAktif || 'AKTIF').toUpperCase() === 'AKTIF') {
+          activeTotal++;
+          if (String(all[a].jenisRespon || '').toUpperCase() === 'PG_KOMPLEKS') activePgk++;
+          if (!all[a]._valid) invalidCount++;
+        }
+      }
+
+      var targetSeg3 = (AppState.config && AppState.config.segmen3QuestionCount) ? AppState.config.segmen3QuestionCount : 15;
+      var readyOk = (activeTotal >= targetSeg3 && invalidCount === 0);
+      var bannerCls = readyOk ? 'inline-alert-info' : (activeTotal === 0 ? 'inline-alert-danger' : 'inline-alert-warning');
+      var bannerText =
+        'Bank Survei: ' + activeTotal + ' butir aktif (termasuk ' + activePgk + ' PG Kompleks) • Target Segmen 3: ' + targetSeg3 + ' soal.' +
+        (activeTotal < targetSeg3 ? ' Masih kurang ' + (targetSeg3 - activeTotal) + ' butir dari target.' : ' Jumlah soal sudah mencukupi.') +
+        (invalidCount > 0 ? ' Ada ' + invalidCount + ' butir aktif yang perlu dicek.' : '');
+
+      var list = this.surveyPreviewFiltered || [];
+      if (list.length === 0) {
+        stage.innerHTML =
+          '<div class="inline-alert ' + bannerCls + '">' + escapeHtmlClient(bannerText) + '</div>' +
+          '<div class="card"><p class="text-muted">Tidak ada pertanyaan survei yang cocok dengan filter ini. Ubah filter atau tambah butir di menu <strong>Bank Soal → Bank Survei</strong>.</p></div>';
+        return;
+      }
+
+      var idx = this.surveyPreviewIndex;
+      var sv = list[idx];
+      var total = list.length;
+      var showKeys = this.previewShowKeys;
+      var isAktif = String(sv.statusAktif || 'AKTIF').toUpperCase() === 'AKTIF';
+      var jenis = String(sv.jenisRespon || 'KASUS').toUpperCase();
+      var opts = Array.isArray(sv.opsiRespon) ? sv.opsiRespon : [];
+      var bestLetters = String(sv.jawabanTerbaik || '').toUpperCase().split(/[|,;\-\s]+/).filter(Boolean);
+      var letters = 'ABCDE';
+
+      var numBtns = '';
+      for (var i = 0; i < total; i++) {
+        var it = list[i];
+        var itAktif = String(it.statusAktif || 'AKTIF').toUpperCase() === 'AKTIF';
+        var btnCls = 'q-grid-btn';
+        if (i === idx) btnCls += ' current';
+        else if (itAktif) btnCls += (it._valid ? ' answered' : ' doubt');
+        numBtns += '<button type="button" class="' + btnCls + '" onclick="AdminApp.surveyPreviewIndex=' + i + ';AdminApp.renderCurrentSurveyPreview_();">' + (i + 1) + '</button>';
+      }
+
+      var optionsHtml = '';
+      if (jenis === 'PG_KOMPLEKS') {
+        optionsHtml += '<div class="answer-type-hint"><span class="mcma-dot-sample"></span> Jawaban terbaik bisa <strong>lebih dari satu</strong>. Ketuk semua lingkaran yang menurutmu paling tepat.</div>';
+        for (var m = 0; m < opts.length; m++) {
+          var L = letters.charAt(m);
+          var isBestM = showKeys && (bestLetters.indexOf(L) !== -1);
+          optionsHtml +=
+            '<div class="option-choice-card mcma-card' + (isBestM ? ' selected' : '') + '">' +
+              '<div class="mcma-circle">' + (isBestM ? '✓' : '') + '</div>' +
+              '<div class="option-label-text">' + escapeHtmlClient(opts[m]) + (isBestM ? ' <strong style="color:#16a34a;">★ Terbaik</strong>' : '') + '</div>' +
+            '</div>';
+        }
+      } else {
+        for (var k = 0; k < opts.length; k++) {
+          var LK = letters.charAt(k);
+          var badge = (jenis === 'KASUS') ? LK : String(k + 1);
+          var isBestK = showKeys && (bestLetters.indexOf(LK) !== -1);
+          optionsHtml +=
+            '<div class="option-choice-card' + (isBestK ? ' selected' : '') + '">' +
+              '<div class="option-key-badge">' + badge + '</div>' +
+              '<div class="option-label-text">' + escapeHtmlClient(opts[k]) + (isBestK ? ' <strong style="color:#16a34a;">★ Terbaik</strong>' : '') + '</div>' +
+            '</div>';
+        }
+      }
+
+      var bestTexts = [];
+      for (var b = 0; b < bestLetters.length; b++) {
+        var bIdx = letters.indexOf(bestLetters[b]);
+        if (bIdx >= 0 && opts[bIdx]) bestTexts.push(bestLetters[b] + '. ' + opts[bIdx]);
+      }
+
+      var errHtml = (!sv._valid && sv._errors && sv._errors.length > 0)
+        ? '<div class="inline-alert inline-alert-danger" style="margin-top:12px;"><strong>Catatan Validitas Butir Survei Ini:</strong> ' + escapeHtmlClient(sv._errors.join(' • ')) + '</div>'
+        : '';
+
+      var keyBoxHtml = showKeys
+        ? '<div style="margin-top:16px;padding:12px;background:#f5f3ff;border:1px solid #c4b5fd;border-radius:10px;font-size:0.9rem;">' +
+            '<strong>ID &amp; Status:</strong> <code>' + escapeHtmlClient(sv.surveiId || '-') + '</code> • ' +
+            '<span class="status-pill ' + (isAktif ? 'status-on' : 'status-off') + '">' + (isAktif ? 'AKTIF' : 'NONAKTIF') + '</span><br>' +
+            '<strong>Jawaban Terbaik:</strong> ' + (bestTexts.length ? '<strong style="color:#16a34a;">' + escapeHtmlClient(bestTexts.join(' | ')) + '</strong>' : '<span class="text-muted">Belum ditentukan (tidak dinilai skor survei)</span>') + '<br>' +
+            '<strong>Pembahasan:</strong> ' + escapeHtmlClient(sv.pembahasan || '-') +
+          '</div>'
+        : '';
+
+      stage.innerHTML =
+        '<div class="inline-alert ' + bannerCls + '">' + escapeHtmlClient(bannerText) + '</div>' +
+        '<div class="dashboard-two-col">' +
+          '<div id="adminPreviewQuestionCard" class="card question-card font-scale-' + this.previewFontScale + '">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">' +
+              '<strong>SURVEI NOMOR ' + (idx + 1) + ' DARI ' + total + '</strong>' +
+              '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                '<span class="q-type-chip" style="background:#ede9fe;color:#5b21b6;">' + escapeHtmlClient(sv.kategoriSurvei || 'Survei Karakter') + '</span>' +
+                '<span class="q-type-chip">' + escapeHtmlClient(AdminApp.formatSurveyTypeLabel(jenis)) + '</span>' +
+                '<div class="font-zoom-group" title="Ukuran Teks">' +
+                  '<button type="button" class="btn-zoom" onclick="AdminApp.setPreviewFontSize_(\'sm\')">A-</button>' +
+                  '<button type="button" class="btn-zoom" onclick="AdminApp.setPreviewFontSize_(\'md\')">A</button>' +
+                  '<button type="button" class="btn-zoom" onclick="AdminApp.setPreviewFontSize_(\'lg\')">A+</button>' +
+                '</div>' +
+              '</div>' +
+            '</div>' +
+            (sv.stimulus ? '<div class="question-stimulus-box">' + escapeHtmlClient(AdminApp.formatPreviewStimulus_(sv.stimulus)) + '</div>' : '') +
+            '<div class="question-prompt-text">' + escapeHtmlClient(sv.pertanyaan || '') + '</div>' +
+            '<div class="question-options-container">' + optionsHtml + '</div>' +
+            errHtml + keyBoxHtml +
+            '<div style="display:flex;justify-content:space-between;margin-top:16px;">' +
+              '<button type="button" class="btn btn-secondary" ' + (idx === 0 ? 'disabled' : '') + ' onclick="AdminApp.surveyPreviewIndex--;AdminApp.renderCurrentSurveyPreview_();">&larr; Sebelumnya</button>' +
+              '<button type="button" class="btn btn-primary" ' + (idx >= total - 1 ? 'disabled' : '') + ' onclick="AdminApp.surveyPreviewIndex++;AdminApp.renderCurrentSurveyPreview_();">Berikutnya &rarr;</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="card">' +
+            '<h4 style="margin:0 0 8px;">Daftar Nomor Soal Survei (' + total + ')</h4>' +
+            '<p class="text-muted" style="font-size:0.8rem;margin:0 0 10px;">Hijau = Siap • Kuning = Perlu Dicek • Abu = Nonaktif</p>' +
+            '<div class="question-number-grid">' + numBtns + '</div>' +
+            '<button type="button" class="btn btn-outline btn-block btn-sm" onclick="AdminApp.openTab(\'TAB_BANK_SOAL\');setTimeout(function(){AdminApp.renderBankSoalTab(\'Survei\');},120);">Kelola di Bank Survei &rarr;</button>' +
+          '</div>' +
+        '</div>';
     },
 
     /* ========================================================================
