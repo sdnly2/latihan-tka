@@ -811,6 +811,9 @@
       if (viewId === 'VIEW_STUDENT_LOGIN') {
         try { StudentAuth.clearLoginForm(); } catch (eClr) {}
       }
+      if (viewId !== 'VIEW_EXAM_PREP' && viewId !== 'VIEW_EXAM_ROOM') {
+        try { if (typeof ScreenWakeLockHelper !== 'undefined') ScreenWakeLockHelper.disable(); } catch (eWlOff) {}
+      }
 
       AppState.currentView = viewId;
       window.scrollTo(0, 0);
@@ -819,6 +822,7 @@
 
   // Refresh / tutup halaman = keluar. Beri tahu server (sebisanya) agar waktu ujian dijeda.
   window.addEventListener('pagehide', function() {
+    try { if (typeof ScreenWakeLockHelper !== 'undefined') ScreenWakeLockHelper.disable(); } catch (eWlPh) {}
     if (!AppState.sessionToken) return;
     try {
       var idx = (AppState.currentView === 'VIEW_EXAM_ROOM' && StudentExam.currentState) ? StudentExam.currentQuestionIndex : null;
@@ -1955,6 +1959,212 @@
   };
 
   /* ==========================================================================
+     6B. PENJAGA LAYAR TETAP MENYALA (SCREEN WAKE LOCK + FALLBACK VIDEO SENYAP)
+     Otomatis aktif saat peserta menekan tombol Fullscreen / memulai ujian,
+     tetap menyala terus melewati pergantian segmen (Segmen 1 -> Jeda ->
+     Segmen 2 -> Jeda -> Segmen 3), dan otomatis dilepas saat ujian selesai.
+     ========================================================================== */
+  var ScreenWakeLockHelper = {
+    shouldStayAwake: false,
+    sentinel: null,
+    mode: 'NONE', // 'NATIVE' | 'VIDEO_FALLBACK' | 'NONE'
+    fallbackVideoEl: null,
+    fallbackCanvasTimer: null,
+    listenersBound: false,
+    acquiring: false,
+
+    isNativeSupported: function() {
+      return Boolean(typeof navigator !== 'undefined' && navigator.wakeLock && typeof navigator.wakeLock.request === 'function');
+    },
+
+    isActive: function() {
+      if (this.sentinel && !this.sentinel.released) return true;
+      if (this.fallbackVideoEl && !this.fallbackVideoEl.paused) return true;
+      return false;
+    },
+
+    bindAutoReacquireListeners_: function() {
+      if (this.listenersBound) return;
+      this.listenersBound = true;
+
+      var tryReacquire = function() {
+        if (!ScreenWakeLockHelper.shouldStayAwake) return;
+        if (document.visibilityState !== 'visible') return;
+        if (AppState.currentView !== 'VIEW_EXAM_PREP' && AppState.currentView !== 'VIEW_EXAM_ROOM') return;
+        if (!ScreenWakeLockHelper.isActive()) {
+          ScreenWakeLockHelper.acquire_();
+        }
+      };
+
+      document.addEventListener('visibilitychange', tryReacquire);
+      document.addEventListener('fullscreenchange', tryReacquire);
+      document.addEventListener('webkitfullscreenchange', tryReacquire);
+      // Jika sistem HP sempat melepas kunci layar, sentuhan berikutnya langsung mengaktifkan lagi
+      document.addEventListener('pointerdown', tryReacquire, { capture: true, passive: true });
+      document.addEventListener('touchstart', tryReacquire, { capture: true, passive: true });
+    },
+
+    enable: function() {
+      this.shouldStayAwake = true;
+      this.bindAutoReacquireListeners_();
+      return this.acquire_();
+    },
+
+    acquire_: function() {
+      if (!this.shouldStayAwake) return Promise.resolve(false);
+      if (this.sentinel && !this.sentinel.released) {
+        this.mode = 'NATIVE';
+        return Promise.resolve(true);
+      }
+      if (this.acquiring) return Promise.resolve(this.isActive());
+
+      var self = this;
+      if (this.isNativeSupported()) {
+        this.acquiring = true;
+        return navigator.wakeLock.request('screen')
+          .then(function(sentinel) {
+            self.acquiring = false;
+            if (!self.shouldStayAwake) {
+              try { sentinel.release(); } catch (eRel) {}
+              return false;
+            }
+            self.sentinel = sentinel;
+            self.mode = 'NATIVE';
+            self.stopVideoFallback_();
+
+            sentinel.addEventListener('release', function() {
+              if (self.sentinel === sentinel) self.sentinel = null;
+              if (self.shouldStayAwake && document.visibilityState === 'visible' &&
+                  (AppState.currentView === 'VIEW_EXAM_PREP' || AppState.currentView === 'VIEW_EXAM_ROOM')) {
+                setTimeout(function() {
+                  if (self.shouldStayAwake && !self.isActive()) self.acquire_();
+                }, 400);
+              }
+            });
+
+            self.notifyPrepUi_();
+            return true;
+          })
+          .catch(function() {
+            self.acquiring = false;
+            return self.startVideoFallback_();
+          });
+      }
+
+      return this.startVideoFallback_();
+    },
+
+    // Cadangan untuk HP / browser lama atau iframe yang membatasi navigator.wakeLock:
+    // memutar aliran video kanvas mini tanpa suara (muted + playsinline) di dalam #appRootContainer
+    startVideoFallback_: function() {
+      if (!this.shouldStayAwake) return Promise.resolve(false);
+      if (this.fallbackVideoEl && !this.fallbackVideoEl.paused) {
+        this.mode = 'VIDEO_FALLBACK';
+        return Promise.resolve(true);
+      }
+      try {
+        var canvas = document.createElement('canvas');
+        canvas.width = 4;
+        canvas.height = 4;
+        if (typeof canvas.captureStream !== 'function') return Promise.resolve(false);
+        var ctx = canvas.getContext('2d');
+        var tick = 0;
+        var drawFrame = function() {
+          tick = (tick + 1) % 2;
+          ctx.fillStyle = tick ? '#010101' : '#020202';
+          ctx.fillRect(0, 0, 4, 4);
+        };
+        drawFrame();
+        var stream = canvas.captureStream(1);
+
+        var video = this.fallbackVideoEl;
+        if (!video) {
+          video = document.createElement('video');
+          video.id = 'tkaWakeLockFallbackVideo';
+          video.muted = true;
+          video.defaultMuted = true;
+          video.loop = true;
+          video.playsInline = true;
+          video.setAttribute('muted', '');
+          video.setAttribute('playsinline', '');
+          video.setAttribute('webkit-playsinline', '');
+          video.setAttribute('aria-hidden', 'true');
+          video.style.cssText = 'position:fixed;bottom:0;right:0;width:2px;height:2px;opacity:0.01;pointer-events:none;z-index:-1;';
+          var host = document.getElementById('appRootContainer') || document.body;
+          host.appendChild(video);
+          this.fallbackVideoEl = video;
+        }
+
+        video.srcObject = stream;
+        if (this.fallbackCanvasTimer) clearInterval(this.fallbackCanvasTimer);
+        this.fallbackCanvasTimer = setInterval(drawFrame, 4000);
+
+        var self = this;
+        var playPromise = video.play();
+        if (playPromise && typeof playPromise.then === 'function') {
+          return playPromise.then(function() {
+            if (!self.shouldStayAwake) {
+              self.stopVideoFallback_();
+              return false;
+            }
+            self.mode = 'VIDEO_FALLBACK';
+            self.notifyPrepUi_();
+            return true;
+          }).catch(function() {
+            self.stopVideoFallback_();
+            return false;
+          });
+        }
+        this.mode = 'VIDEO_FALLBACK';
+        this.notifyPrepUi_();
+        return Promise.resolve(true);
+      } catch (e) {
+        return Promise.resolve(false);
+      }
+    },
+
+    stopVideoFallback_: function() {
+      if (this.fallbackCanvasTimer) {
+        clearInterval(this.fallbackCanvasTimer);
+        this.fallbackCanvasTimer = null;
+      }
+      if (this.fallbackVideoEl) {
+        try { this.fallbackVideoEl.pause(); } catch (e1) {}
+        try {
+          var st = this.fallbackVideoEl.srcObject;
+          if (st && typeof st.getTracks === 'function') {
+            var tracks = st.getTracks();
+            for (var i = 0; i < tracks.length; i++) tracks[i].stop();
+          }
+          this.fallbackVideoEl.srcObject = null;
+        } catch (e2) {}
+        try {
+          if (this.fallbackVideoEl.parentNode) this.fallbackVideoEl.parentNode.removeChild(this.fallbackVideoEl);
+        } catch (e3) {}
+        this.fallbackVideoEl = null;
+      }
+    },
+
+    notifyPrepUi_: function() {
+      if (AppState.currentView === 'VIEW_EXAM_PREP' && typeof StudentExam !== 'undefined' && typeof StudentExam.updatePrepFullscreenUI === 'function') {
+        StudentExam.updatePrepFullscreenUI();
+      }
+    },
+
+    disable: function() {
+      this.shouldStayAwake = false;
+      this.acquiring = false;
+      this.mode = 'NONE';
+      if (this.sentinel) {
+        var s = this.sentinel;
+        this.sentinel = null;
+        try { s.release(); } catch (e) {}
+      }
+      this.stopVideoFallback_();
+    }
+  };
+
+  /* ==========================================================================
      7. MESIN PELAKSANAAN UJIAN 3 SEGMEN, AUTOSAVE, COOLDOWN, & PENGAWASAN
      ========================================================================== */
   var StudentExam = {
@@ -1986,8 +2196,8 @@
 
       if (!AppState.config.requireFullscreen) {
         dot.className = 'status-dot dot-green';
-        title.textContent = 'Status Layar Ujian: Siap Dimulai';
-        desc.textContent = 'Mode layar penuh tidak diwajibkan oleh Admin pada sesi ini.';
+        title.textContent = 'Status Layar Ujian: Siap Dimulai (Layar Dijaga Tetap Menyala)';
+        desc.textContent = 'Mode layar penuh tidak diwajibkan pada sesi ini. Layar HP tetap dijaga menyala otomatis selama mengerjakan.';
         startBtn.disabled = false;
         return;
       }
@@ -1995,27 +2205,31 @@
       if (DocumentFullscreenHelper.isFullscreenActive() || this.viewportFallbackActive) {
         dot.className = 'status-dot dot-green';
         title.textContent = DocumentFullscreenHelper.isFullscreenActive()
-          ? 'Status Layar Penuh (Fullscreen): AKTIF'
-          : 'Mode Fokus Layar Penuh Terkunci (Kompatibilitas Smartphone): AKTIF';
-        desc.textContent = 'Layar ujian telah siap. Silakan tekan tombol Mulai / Lanjutkan Ujian Sekarang.';
+          ? 'Status Layar Penuh: AKTIF • Layar Dijaga Tetap Menyala'
+          : 'Mode Fokus Layar Terkunci: AKTIF • Layar Dijaga Tetap Menyala';
+        desc.textContent = 'Layar HP otomatis dijaga tetap menyala sampai seluruh segmen selesai agar tidak mati sendiri saat membaca atau menghitung. Silakan tekan tombol Mulai / Lanjutkan Ujian Sekarang.';
         startBtn.disabled = false;
       } else {
         dot.className = 'status-dot dot-red';
         title.textContent = 'Status Layar Penuh: Belum Aktif';
-        desc.textContent = 'Wajib mengaktifkan Mode Ujian Fullscreen melalui tombol kuning di bawah ini sebelum memulai.';
+        desc.textContent = 'Wajib menekan tombol kuning di bawah ini sebelum memulai. Mode ini sekaligus menjaga layar HP tetap menyala agar tidak mati sendiri saat mengerjakan soal.';
         startBtn.disabled = true;
       }
     },
 
     activateExamFullscreen: function() {
+      // Aktifkan penjaga layar tetap menyala langsung di dalam sentuhan tombol siswa
+      ScreenWakeLockHelper.enable();
+
       DocumentFullscreenHelper.requestFullscreenOnRoot()
         .then(function() {
           setTimeout(function() {
             if (DocumentFullscreenHelper.isFullscreenActive()) {
               StudentExam.fullscreenModeActive = true;
               StudentExam.viewportFallbackActive = false;
+              ScreenWakeLockHelper.enable();
               StudentExam.updatePrepFullscreenUI();
-              UIToast.show('Mode Layar Penuh (Fullscreen) berhasil diaktifkan.', 'success');
+              UIToast.show('Mode Layar Penuh & Penjaga Layar Tetap Menyala berhasil diaktifkan.', 'success');
             } else {
               StudentExam.handleFullscreenContainerRestriction();
             }
@@ -2031,14 +2245,16 @@
       if (AppState.config.allowMobileViewportFallback) {
         UIModal.warning(
           'Informasi Kompatibilitas Layar Perangkat',
-          'Browser pada perangkat Anda atau container iframe saat ini membatasi fitur Fullscreen perangkat keras.\n\nSistem mengaktifkan "Mode Fokus Layar Penuh Terkunci" dengan pengawasan perpindahan tab dan jendela secara ketat. Jangan keluar dari halaman browser selama ujian berlangsung.',
+          'Browser pada perangkat Anda atau container iframe saat ini membatasi fitur Fullscreen perangkat keras.\n\nSistem mengaktifkan "Mode Fokus Layar Penuh Terkunci" sekaligus menjaga layar HP tetap menyala selama ujian berlangsung. Jangan keluar dari halaman browser selama ujian.',
           function() {
             StudentExam.viewportFallbackActive = true;
             StudentExam.fullscreenModeActive = false;
+            ScreenWakeLockHelper.enable();
             StudentExam.updatePrepFullscreenUI();
           }
         );
       } else {
+        ScreenWakeLockHelper.disable();
         UIModal.danger(
           'Browser Tidak Mendukung Fullscreen',
           'Perangkat atau browser Anda memblokir Mode Layar Penuh (Fullscreen) yang diwajibkan. Gunakan browser Google Chrome pada Android atau Laptop/Desktop.'
@@ -2061,6 +2277,9 @@
         UIModal.warning('Aktifkan Fullscreen Terlebih Dahulu', 'Silakan tekan tombol AKTIFKAN MODE UJIAN FULLSCREEN sebelum memulai ujian.');
         return;
       }
+
+      // Pastikan penjaga layar tetap menyala aktif selama seluruh proses ujian
+      ScreenWakeLockHelper.enable();
 
       // Ujian baru: jelaskan Segmen 1 dulu (waktu belum berjalan) sebelum benar-benar dimulai
       if (!this.isResumingExistingExam && !this.seg1IntroShown) {
@@ -2156,6 +2375,9 @@
         StudentDashboard.openResultsView(examState.ujianId);
         return;
       }
+
+      // Pertahankan layar tetap menyala terus melewati pergantian segmen sampai benar-benar selesai
+      ScreenWakeLockHelper.enable();
 
       this.startHeartbeatLoop();
 
@@ -3607,6 +3829,9 @@
 
       function onFullscreenChange() {
         if (AppState.currentView === 'VIEW_EXAM_PREP') {
+          if (!DocumentFullscreenHelper.isFullscreenActive() && !StudentExam.viewportFallbackActive) {
+            ScreenWakeLockHelper.disable();
+          }
           StudentExam.updatePrepFullscreenUI();
           return;
         }
@@ -3810,6 +4035,7 @@
       var toOv = document.getElementById('segmentTimeoutOverlay');
       if (toOv) toOv.classList.add('hidden');
       this.timeoutSubmitInProgress = false;
+      try { if (typeof ScreenWakeLockHelper !== 'undefined') ScreenWakeLockHelper.disable(); } catch (eWlStop) {}
     },
 
     refreshStateFromServer: function() {
