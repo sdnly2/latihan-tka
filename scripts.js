@@ -19,10 +19,11 @@
       birthYearMax: 2017,
       segmen1DurationMinutes: 10,
       segmen2DurationMinutes: 60,
-      segmen3DurationMinutes: 15,
+      segmen3DurationMinutes: 20,
       requireFullscreen: true,
       allowMobileViewportFallback: true,
       monitoringPollSeconds: 25,
+      idleTimeoutMinutes: 30,
       showScoreAfterExam: true,
       allowReviewDiscussion: true,
       batchSaveEnabled: true,
@@ -32,6 +33,7 @@
       entranceQueueEnabled: false,
       entranceQueueMaxPerMin: 20
     },
+    maintenance: null,
     guardHints: null,
     serverTimeOffsetMs: 0,
     accessToken: null,
@@ -385,7 +387,7 @@
      dipindahkan ke dalam elemen fullscreen, dan dikembalikan saat fullscreen selesai.
      ========================================================================== */
   var OverlayHost = {
-    overlayIds: ['globalLoader', 'toastContainer', 'customModalBackdrop', 'cooldownOverlay', 'entranceQueueOverlay', 'idleWarningOverlay'],
+    overlayIds: ['globalLoader', 'toastContainer', 'customModalBackdrop', 'cooldownOverlay', 'entranceQueueOverlay', 'segmentTimeoutOverlay', 'idleWarningOverlay'],
 
     getHost: function() {
       return document.fullscreenElement || document.webkitFullscreenElement || document.msFullscreenElement || document.body;
@@ -679,8 +681,89 @@
     }
   };
 
+  var AppMaintenance = {
+    countdownTimer: null,
+
+    stopTimer: function() {
+      if (this.countdownTimer) {
+        clearInterval(this.countdownTimer);
+        this.countdownTimer = null;
+      }
+    },
+
+    apply: function(maintInfo) {
+      this.stopTimer();
+      var info = maintInfo || { active: false };
+      AppState.maintenance = info;
+      if (!info.active) return;
+
+      var titleEl = document.getElementById('maintWebsiteTitle');
+      var msgEl = document.getElementById('maintMessageBox');
+      var untilWrap = document.getElementById('maintUntilWrap');
+      var untilText = document.getElementById('maintUntilText');
+      var cdEl = document.getElementById('maintCountdownText');
+
+      if (titleEl && AppState.config && AppState.config.websiteName) {
+        titleEl.textContent = AppState.config.websiteName + ' Sedang Dalam Perbaikan';
+      }
+      if (msgEl) {
+        msgEl.textContent = info.message || 'Website sedang dalam perbaikan dan pembaruan sistem. Silakan coba kembali beberapa saat lagi.';
+      }
+
+      if (untilWrap && untilText) {
+        if (info.untilLabel) {
+          untilText.textContent = info.untilLabel;
+          untilWrap.classList.remove('hidden');
+        } else {
+          untilWrap.classList.add('hidden');
+        }
+      }
+
+      if (cdEl) {
+        if (info.untilMs && info.untilMs > 0) {
+          cdEl.classList.remove('hidden');
+          var updateCd = function() {
+            var nowServerMs = new Date().getTime() + (AppState.serverTimeOffsetMs || 0);
+            var remSec = Math.floor((info.untilMs - nowServerMs) / 1000);
+            if (remSec <= 0) {
+              AppMaintenance.stopTimer();
+              if (info.autoOpen) {
+                cdEl.textContent = 'Waktu perbaikan berakhir, membuka website...';
+                setTimeout(function() { AppMaintenance.recheckNow(); }, 1500);
+              } else {
+                cdEl.textContent = 'Menunggu Admin membuka akses kembali...';
+              }
+              return;
+            }
+            var h = Math.floor(remSec / 3600);
+            var m = Math.floor((remSec % 3600) / 60);
+            var s = remSec % 60;
+            cdEl.textContent = 'Perkiraan dibuka dalam ' +
+              (h > 0 ? (h + ' jam ') : '') +
+              ('0' + m).slice(-2) + ' mnt ' + ('0' + s).slice(-2) + ' dtk';
+          };
+          updateCd();
+          this.countdownTimer = setInterval(updateCd, 1000);
+        } else {
+          cdEl.classList.add('hidden');
+        }
+      }
+    },
+
+    show: function(maintInfo) {
+      this.apply(maintInfo);
+      AppRouter.switchView('VIEW_MAINTENANCE');
+    },
+
+    recheckNow: function() {
+      this.stopTimer();
+      bootstrapApplication();
+    }
+  };
+
   var AppRouter = {
     allViews: [
+      'VIEW_MAINTENANCE',
       'VIEW_STUDENT_LOGIN',
       'VIEW_STUDENT_VERIFY',
       'VIEW_STUDENT_DASHBOARD',
@@ -693,6 +776,9 @@
     ],
 
     switchView: function(viewId) {
+      if (viewId === 'VIEW_STUDENT_LOGIN' && AppState.maintenance && AppState.maintenance.active) {
+        viewId = 'VIEW_MAINTENANCE';
+      }
       for (var i = 0; i < this.allViews.length; i++) {
         var el = document.getElementById(this.allViews[i]);
         if (el) {
@@ -702,7 +788,7 @@
       }
 
       // Kunci salin-tempel aktif di SEMUA halaman peserta (mulai dari login), tidak di halaman admin
-      StudentCopyGuard.setActive(String(viewId).indexOf('VIEW_ADMIN') !== 0);
+      StudentCopyGuard.setActive(String(viewId).indexOf('VIEW_ADMIN') !== 0 && viewId !== 'VIEW_MAINTENANCE');
 
       var topHeader = document.getElementById('publicTopHeader');
       if (viewId === 'VIEW_EXAM_ROOM' || viewId === 'VIEW_ADMIN_PANEL') {
@@ -711,11 +797,11 @@
         topHeader.classList.remove('hidden');
       }
 
-      // Tombol "Panel Guru / Admin" hanya tampil di halaman login (sebelum siswa login)
+      // Tombol "Panel Guru / Admin" tampil di halaman login & halaman maintenance
       var adminBtn = document.getElementById('switchAdminModeBtn');
       if (adminBtn) {
         var studentLoggedIn = Boolean(AppState.sessionToken);
-        var showAdminBtn = !studentLoggedIn && (viewId === 'VIEW_STUDENT_LOGIN' || viewId === 'VIEW_ADMIN_LOGIN');
+        var showAdminBtn = !studentLoggedIn && (viewId === 'VIEW_STUDENT_LOGIN' || viewId === 'VIEW_ADMIN_LOGIN' || viewId === 'VIEW_MAINTENANCE');
         adminBtn.classList.toggle('hidden', !showAdminBtn);
       }
 
@@ -791,19 +877,26 @@
           StudentAuth.applyTokenToUI(res.accessToken);
         }
 
-        // Periksa apakah terdapat sesi aktif yang masih sah di server
+        // Simpan status Mode Maintenance dari server
+        AppState.maintenance = res.maintenance || null;
+
+        // Periksa apakah terdapat sesi aktif Admin yang masih sah di server (Admin tetap bisa masuk)
         if (res.session && res.session.userType === 'ADMIN') {
+          AppMaintenance.stopTimer();
           AppState.adminSessionToken = res.session.sessionId;
           localStorage.setItem('TKA_SD_ADMIN_TOKEN', res.session.sessionId);
           AdminApp.enterAdminPanel(res.session);
           return;
         }
 
-
-        // Jika dibuka dengan ?mode=admin
+        // Jika dibuka dengan ?mode=admin, arahkan langsung ke Portal Login Admin
         if (window.INITIAL_PAGE_MODE === 'admin') {
+          if (res.maintenance && res.maintenance.active) AppMaintenance.apply(res.maintenance);
           AppRouter.switchView('VIEW_ADMIN_LOGIN');
+        } else if (res.maintenance && res.maintenance.active) {
+          AppMaintenance.show(res.maintenance);
         } else {
+          AppMaintenance.stopTimer();
           AppRouter.switchView('VIEW_STUDENT_LOGIN');
         }
       })
@@ -1090,6 +1183,12 @@
         .then(function(res) {
           UILoader.hide();
           ButtonBusy.stop('studentLoginSubmitBtn');
+          if (res && !res.ok && res.code === 'MAINTENANCE_MODE') {
+            StudentAuth.entranceQueuePending = null;
+            StudentAuth.hideEntranceQueueOverlay_();
+            AppMaintenance.show(res.maintenance || { active: true, message: res.message });
+            return;
+          }
           if (res && !res.ok && res.code === 'ENTRANCE_QUEUED') {
             StudentAuth.openEntranceQueueOverlay(res.queue || {}, {
               username: username,
@@ -1241,6 +1340,11 @@
         .then(function(res) {
           UILoader.hide();
           ButtonBusy.stop('studentVerifySubmitBtn');
+          if (res && !res.ok && res.code === 'MAINTENANCE_MODE') {
+            AppState.sessionToken = '';
+            AppMaintenance.show(res.maintenance || { active: true, message: res.message });
+            return;
+          }
           if (!res || !res.ok) {
             errBox.textContent = (res && res.message) || 'Data identitas belum sesuai. Periksa kembali penulisan huruf kapital, ejaan, dan tanggal lahir.';
             errBox.classList.remove('hidden');
@@ -1262,6 +1366,13 @@
       var tok = AppState.sessionToken;
       // Catat soal yang sedang dibuka agar server menghentikan waktu & memindahkan soal ini ke akhir
       var activeIdx = (AppState.currentView === 'VIEW_EXAM_ROOM' && StudentExam.currentState) ? StudentExam.currentQuestionIndex : null;
+      // Segera kirim antrean jawaban yang menunggu gelombang (batch) sebelum sesi ditutup
+      try {
+        if (tok && StudentExam.getPendingSaveCount() > 0) {
+          StudentExam.processSaveQueue(true);
+        }
+      } catch (eFlushLogout) {}
+
       AppState.sessionToken = '';
       localStorage.removeItem('TKA_SD_SESSION_TOKEN');
       StudentExam.stopAllExamTimers();
@@ -1975,6 +2086,12 @@
         .then(function(res) {
           UILoader.hide();
           ButtonBusy.stop(busyBtnId);
+          if (res && res.code === 'MAINTENANCE_MODE') {
+            try { if (DocumentFullscreenHelper.isFullscreenActive()) DocumentFullscreenHelper.exitFullscreenSafe(); } catch (eFsM) {}
+            AppState.sessionToken = '';
+            AppMaintenance.show(res.maintenance || { active: true, message: res.message });
+            return;
+          }
           if (res && res.code === 'DAILY_LIMIT_REACHED') {
             try { if (DocumentFullscreenHelper.isFullscreenActive()) DocumentFullscreenHelper.exitFullscreenSafe(); } catch (eFs) {}
             AppRouter.switchView('VIEW_STUDENT_DASHBOARD');
@@ -1997,11 +2114,27 @@
         });
     },
 
-    applyExamStateAndRender: function(examState) {
+    applyExamStateAndRender: function(examState, skipTimeoutBanner) {
+      if (!skipTimeoutBanner && examState && examState.autoTimedOutSegment > 0) {
+        var timedOutSeg = examState.autoTimedOutSegment;
+        examState.autoTimedOutSegment = 0;
+        this.showSegmentTimeoutNotice_(timedOutSeg, examState);
+        return;
+      }
+
       this.currentState = examState;
+      this.examActiveGuardEnabled = false;
+      this.timeoutSubmitInProgress = false;
       this.lastUserInputMs = new Date().getTime();
       this.interactedSinceBeat = true;
       AppRouter.switchView('VIEW_EXAM_ROOM');
+
+      var cdEl = document.getElementById('cooldownOverlay');
+      if (cdEl) cdEl.classList.add('hidden');
+      if (this.cooldownTimerInterval) {
+        clearInterval(this.cooldownTimerInterval);
+        this.cooldownTimerInterval = null;
+      }
 
       var workArea = document.getElementById('examActiveWorkArea');
       var break1To2 = document.getElementById('examIntersegment1To2Area');
@@ -2024,14 +2157,9 @@
         return;
       }
 
-      // Aktifkan pengawasan keluar fullscreen / pindah tab setelah 1,5 detik ruang ujian tampil
-      setTimeout(function() {
-        StudentExam.examActiveGuardEnabled = true;
-      }, 1500);
-
       this.startHeartbeatLoop();
 
-      // LAYAR JEDA ANTARSEGMEN 1 KE 2 (Countdown Segmen 2 BELUM berjalan)
+      // LAYAR JEDA ANTARSEGMEN 1 KE 2 (Timer & pengawasan pindah tab tidak mengunci saat memilih mapel)
       if (examState.stage === 'INTERSEGMENT_BREAK_1_TO_2') {
         this.stopSegmentCountdown();
         document.getElementById('examTopSegmentBadge').textContent = 'JEDA SEGMEN';
@@ -2056,7 +2184,14 @@
         return;
       }
 
-      // LAYAR MENGERJAKAN SOAL AKTIF (SEGMEN 1, 2, ATAU 3)
+      // LAYAR MENGERJAKAN SOAL AKTIF (SEGMEN 1, 2, ATAU 3) -> aktifkan pengawasan layar penuh/pindah tab
+      var expectedStage = examState.stage;
+      setTimeout(function() {
+        if (AppState.currentView === 'VIEW_EXAM_ROOM' && StudentExam.currentState && StudentExam.currentState.stage === expectedStage) {
+          StudentExam.examActiveGuardEnabled = true;
+        }
+      }, 1500);
+
       workArea.classList.remove('hidden');
 
       // Info saat melanjutkan ujian (misal dari perangkat lain): jawaban dimuat dari server
@@ -3052,18 +3187,33 @@
       }
     },
 
+    pendingTimeoutNextState: null,
+    pendingTimeoutSegment: 0,
+    timeoutSubmitInProgress: false,
+
     handleAutomaticSegmentTimeout: function() {
-      if (!this.currentState) return;
+      if (!this.currentState || this.timeoutSubmitInProgress) return;
+      this.timeoutSubmitInProgress = true;
+      this.examActiveGuardEnabled = false;
+      // Tutup overlay cooldown jika sedang terbuka saat waktu habis
+      if (this.cooldownTimerInterval) {
+        clearInterval(this.cooldownTimerInterval);
+        this.cooldownTimerInterval = null;
+      }
+      var cdEl = document.getElementById('cooldownOverlay');
+      if (cdEl) cdEl.classList.add('hidden');
+
       UILoader.show('Waktu Segmen Habis!', 'Menyimpan jawaban terakhir dan menyelesaikan segmen...');
       var ujianId = this.currentState.ujianId;
       var segmen = this.currentState.segmenAktif;
       // Kirim dulu jawaban yang masih di antrean (maks. 6 detik), baru kumpulkan segmen
       this.flushAnswerSavesThen(6000, function() {
-        StudentExam.submitSegmentAfterTimeout_(ujianId, segmen);
+        StudentExam.submitSegmentAfterTimeout_(ujianId, segmen, 0);
       });
     },
 
-    submitSegmentAfterTimeout_: function(ujianId, segmen) {
+    submitSegmentAfterTimeout_: function(ujianId, segmen, retryCount) {
+      var attempt = retryCount || 0;
       callServerRpc('submitSegment', [AppState.sessionToken, {
         ujianId: ujianId,
         segmen: segmen,
@@ -3071,14 +3221,102 @@
       }], { retries: 2 })
         .then(function(res) {
           UILoader.hide();
+          StudentExam.timeoutSubmitInProgress = false;
           if (res && res.ok && res.examState) {
-            StudentExam.applyExamStateAndRender(res.examState);
+            StudentExam.showSegmentTimeoutNotice_(segmen, res.examState);
+            return;
           }
+          StudentExam.retryOrPromptTimeout_(ujianId, segmen, attempt, (res && res.message) || '');
         })
-        .catch(function() {
-          UILoader.hide();
-          StudentExam.refreshStateFromServer();
+        .catch(function(err) {
+          StudentExam.retryOrPromptTimeout_(ujianId, segmen, attempt, err && err.message ? err.message : '');
         });
+    },
+
+    retryOrPromptTimeout_: function(ujianId, segmen, attempt, errMsg) {
+      if (attempt < 2) {
+        setTimeout(function() {
+          StudentExam.submitSegmentAfterTimeout_(ujianId, segmen, attempt + 1);
+        }, 1800 * (attempt + 1));
+        return;
+      }
+      UILoader.hide();
+      this.timeoutSubmitInProgress = false;
+      UIModal.show({
+        type: 'warning',
+        title: 'Waktu Segmen Habis — Koneksi Lambat',
+        message: 'Waktu pengerjaan segmen ini sudah berakhir, namun koneksi ke server sedang sibuk' + (errMsg ? ' (' + errMsg + ')' : '') + '.\n\nJawaban Anda aman. Tekan tombol di bawah untuk melanjutkan ke tahap berikutnya.',
+        confirmText: 'Coba Lanjutkan Sekarang',
+        onConfirm: function() {
+          UILoader.show('Menyelesaikan Segmen...', 'Menghubungkan ke server');
+          StudentExam.timeoutSubmitInProgress = true;
+          StudentExam.submitSegmentAfterTimeout_(ujianId, segmen, 0);
+        }
+      });
+    },
+
+    showSegmentTimeoutNotice_: function(finishedSegmen, nextExamState) {
+      this.pendingTimeoutSegment = finishedSegmen;
+      this.pendingTimeoutNextState = nextExamState;
+      this.examActiveGuardEnabled = false;
+      this.stopSegmentCountdown();
+
+      var overlay = document.getElementById('segmentTimeoutOverlay');
+      if (!overlay) {
+        this.applyExamStateAndRender(nextExamState, true);
+        return;
+      }
+
+      var badgeEl = document.getElementById('segmentTimeoutBadge');
+      var titleEl = document.getElementById('segmentTimeoutTitle');
+      var descEl = document.getElementById('segmentTimeoutDesc');
+      var noticeEl = document.getElementById('segmentTimeoutNotice');
+      var btnEl = document.getElementById('segmentTimeoutActionBtn');
+
+      if (finishedSegmen === 1) {
+        if (badgeEl) badgeEl.textContent = 'WAKTU SEGMEN 1 HABIS';
+        if (titleEl) titleEl.textContent = 'Waktu Latihan Awal Telah Berakhir';
+        if (descEl) descEl.textContent = 'Jawaban yang sudah Anda pilih telah tersimpan otomatis. Soal yang belum sempat dijawab dicatat sebagai kosong.';
+        if (noticeEl) noticeEl.textContent = 'Sekarang Anda akan diarahkan ke pemilihan mata pelajaran Soal Inti (Segmen 2).';
+        if (btnEl) btnEl.innerHTML = 'Lanjut ke Segmen 2 (Pilih Mapel) &rarr;';
+      } else if (finishedSegmen === 2) {
+        if (badgeEl) badgeEl.textContent = 'WAKTU SEGMEN 2 HABIS';
+        if (titleEl) titleEl.textContent = 'Waktu Soal Inti Telah Berakhir';
+        if (descEl) descEl.textContent = 'Seluruh jawaban Soal Inti yang sudah dipilih telah tersimpan otomatis. Soal yang belum sempat dijawab dicatat sebagai kosong.';
+        if (noticeEl) noticeEl.textContent = 'Tahap terakhir adalah Segmen 3 (Survei Karakter & Lingkungan Belajar). Tekan tombol di bawah untuk langsung melanjutkan ke Survei.';
+        if (btnEl) btnEl.innerHTML = 'Lanjut ke Segmen 3 (Survei) &rarr;';
+      } else {
+        if (badgeEl) badgeEl.textContent = 'WAKTU SEGMEN 3 HABIS — SELESAI';
+        if (titleEl) titleEl.textContent = 'Seluruh Latihan TKA Telah Selesai';
+        if (descEl) descEl.textContent = 'Waktu pengerjaan Survei telah berakhir dan seluruh jawaban Anda sudah disimpan.';
+        if (noticeEl) noticeEl.textContent = 'Pertanyaan survei yang belum sempat dijawab dicatat sebagai kosong. Silakan lihat hasil latihan Anda.';
+        if (btnEl) btnEl.innerHTML = 'Lihat Hasil Latihan Saya &rarr;';
+      }
+
+      overlay.classList.remove('hidden');
+      OverlayHost.relocate();
+    },
+
+    continueAfterTimeoutNotice: function() {
+      var overlay = document.getElementById('segmentTimeoutOverlay');
+      if (overlay) overlay.classList.add('hidden');
+      var nextState = this.pendingTimeoutNextState;
+      var finishedSeg = this.pendingTimeoutSegment;
+      this.pendingTimeoutNextState = null;
+      this.pendingTimeoutSegment = 0;
+      if (!nextState) {
+        this.refreshStateFromServer();
+        return;
+      }
+
+      // Jika Segmen 2 habis waktu, klik tombol pemberitahuan langsung memulai Segmen 3 (Survei)
+      if (finishedSeg === 2 && nextState.stage === 'INTERSEGMENT_BREAK_2_TO_3') {
+        this.currentState = nextState;
+        this.startSegment3Survey(true);
+        return;
+      }
+
+      this.applyExamStateAndRender(nextState, true);
     },
 
     confirmManualSubmitSegment: function() {
@@ -3189,7 +3427,7 @@
           }
         }
         bannerClass = 'inline-alert inline-alert-warning';
-        bannerHtml = '<strong>Mata pelajaran Soal Inti kali ini: ' + escapeHtmlClient(selectable[0]) + '.</strong><br>' +
+        bannerHtml = '<strong>Mata pelajaran Soal Inti kali ini: ' + escapeHtmlClient(subjLabel(selectable[0])) + '.</strong><br>' +
           'Mengapa tidak bisa memilih? ' + escapeHtmlClient(reasons.join(' ') || 'Hanya mata pelajaran ini yang tersedia saat ini.');
       } else {
         bannerClass = 'inline-alert inline-alert-danger';
@@ -3235,7 +3473,7 @@
       if (startBtn && !ButtonBusy.isBusy('startSegmen2Btn')) {
         startBtn.disabled = !this.selectedSubjectForSeg2;
         startBtn.textContent = this.selectedSubjectForSeg2
-          ? 'Mulai Sesi 2: ' + this.selectedSubjectForSeg2 + ' (60 Menit)'
+          ? 'Mulai Sesi 2: ' + subjLabel(this.selectedSubjectForSeg2) + ' (60 Menit)'
           : 'Pilih mata pelajaran terlebih dahulu';
       }
     },
@@ -3245,9 +3483,10 @@
         UIModal.warning('Pilih Mata Pelajaran', 'Silakan ketuk salah satu kartu mata pelajaran terlebih dahulu.');
         return;
       }
-      if (!ButtonBusy.start('startSegmen2Btn', 'Menyiapkan soal ' + this.selectedSubjectForSeg2 + '...')) return;
+      var displaySubj = subjLabel(this.selectedSubjectForSeg2);
+      if (!ButtonBusy.start('startSegmen2Btn', 'Menyiapkan soal ' + displaySubj + '...')) return;
 
-      UILoader.show('Menyiapkan Sesi 2 (' + this.selectedSubjectForSeg2 + ')...', 'Memuat 30 Soal Inti dan memulai timer 60 menit');
+      UILoader.show('Menyiapkan Sesi 2 (' + displaySubj + ')...', 'Memuat 30 Soal Inti dan memulai timer 60 menit');
       callServerRpc('startSegment', [AppState.sessionToken, {
         ujianId: this.currentState.ujianId,
         segmen: 2,
@@ -3269,8 +3508,8 @@
         });
     },
 
-    startSegment3Survey: function() {
-      if (!ButtonBusy.start('startSegmen3Btn', 'Menyiapkan survei...')) return;
+    startSegment3Survey: function(fromAutoTimeout) {
+      if (!fromAutoTimeout && !ButtonBusy.start('startSegmen3Btn', 'Menyiapkan survei...')) return;
       UILoader.show('Menyiapkan Sesi 3 (Survei Karakter)...', 'Memuat ' + (AppState.config.segmen3QuestionCount || 15) + ' pertanyaan survei');
       callServerRpc('startSegment', [AppState.sessionToken, {
         ujianId: this.currentState.ujianId,
@@ -3278,16 +3517,22 @@
       }])
         .then(function(res) {
           UILoader.hide();
-          ButtonBusy.stop('startSegmen3Btn');
+          if (!fromAutoTimeout) ButtonBusy.stop('startSegmen3Btn');
           if (!res || !res.ok) {
+            if (fromAutoTimeout && StudentExam.currentState) {
+              StudentExam.applyExamStateAndRender(StudentExam.currentState, true);
+            }
             UIModal.warning('Gagal Memulai Sesi 3', (res && res.message) || 'Terjadi kesalahan.');
             return;
           }
-          StudentExam.applyExamStateAndRender(res.examState);
+          StudentExam.applyExamStateAndRender(res.examState, true);
         })
         .catch(function(err) {
           UILoader.hide();
-          ButtonBusy.stop('startSegmen3Btn');
+          if (!fromAutoTimeout) ButtonBusy.stop('startSegmen3Btn');
+          if (fromAutoTimeout && StudentExam.currentState) {
+            StudentExam.applyExamStateAndRender(StudentExam.currentState, true);
+          }
           UIModal.danger('Error', err.message);
         });
     },
@@ -3381,8 +3626,19 @@
       var ujianId = this.currentState.ujianId;
       var seg = this.currentState.segmenAktif;
       var tok = AppState.sessionToken;
+      var idleMin = Math.max(5, AppState.config.idleTimeoutMinutes || 30);
+
+      // Segera kirim antrean jawaban terakhir yang menunggu gelombang sebelum sesi dihentikan
+      try {
+        if (tok && this.getPendingSaveCount() > 0) {
+          this.processSaveQueue(true);
+        }
+      } catch (eFlushViol) {}
 
       this.stopAllExamTimers();
+      if (DocumentFullscreenHelper.isFullscreenActive()) {
+        DocumentFullscreenHelper.exitFullscreenSafe();
+      }
       AppState.sessionToken = '';
       localStorage.removeItem('TKA_SD_SESSION_TOKEN');
 
@@ -3398,7 +3654,7 @@
         AppRouter.switchView('VIEW_STUDENT_LOGIN');
         UIModal.danger(
           'Peringatan Kedisiplinan Ujian',
-          'Anda terdeteksi meninggalkan halaman ujian atau keluar dari mode layar penuh (Fullscreen).\n\nDemi menjaga kedisiplinan, silakan login kembali. Jawaban Anda tetap tersimpan dan waktu ujian dihentikan sementara.'
+          'Anda terdeteksi meninggalkan halaman ujian, berpindah aplikasi/tab, atau keluar dari mode layar penuh (Fullscreen).\n\nDemi menjaga kedisiplinan, sesi Anda dihentikan sementara. Jawaban Anda tetap tersimpan aman dan sisa waktu ujian dihentikan sementara.\n\nSilakan login kembali untuk melanjutkan ujian ini. Jika tidak ada percobaan masuk kembali selama ' + idleMin + ' menit, ujian akan dibatalkan dan harus diulang dari awal.'
         );
       });
     },
@@ -3480,7 +3736,7 @@
     },
 
     getIdleTimeoutMs_: function() {
-      return Math.max(5, AppState.config.idleTimeoutMinutes || 20) * 60 * 1000;
+      return Math.max(5, AppState.config.idleTimeoutMinutes || 30) * 60 * 1000;
     },
 
     startIdleWatch_: function() {
@@ -3549,7 +3805,11 @@
         clearInterval(this.cooldownTimerInterval);
         this.cooldownTimerInterval = null;
       }
-      document.getElementById('cooldownOverlay').classList.add('hidden');
+      var cdOv = document.getElementById('cooldownOverlay');
+      if (cdOv) cdOv.classList.add('hidden');
+      var toOv = document.getElementById('segmentTimeoutOverlay');
+      if (toOv) toOv.classList.add('hidden');
+      this.timeoutSubmitInProgress = false;
     },
 
     refreshStateFromServer: function() {

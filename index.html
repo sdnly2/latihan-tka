@@ -115,6 +115,25 @@
 
 
   <!-- ====================================================================
+       OVERLAY PEMBERITAHUAN SINGKAT SAAT WAKTU SEGMEN HABIS
+       ==================================================================== -->
+  <div id="segmentTimeoutOverlay" class="cooldown-overlay hidden" role="dialog" aria-modal="true">
+    <div class="cooldown-card timeout-notice-card">
+      <div id="segmentTimeoutBadge" class="cooldown-badge">WAKTU SEGMEN HABIS</div>
+      <h2 id="segmentTimeoutTitle" class="cooldown-title">Waktu Pengerjaan Telah Berakhir</h2>
+      <p id="segmentTimeoutDesc" class="cooldown-desc">
+        Seluruh jawaban yang sempat Anda pilih telah disimpan otomatis oleh server.
+      </p>
+      <div id="segmentTimeoutNotice" class="cooldown-notice">
+        Soal yang belum sempat dijawab dicatat sebagai kosong. Anda akan diarahkan ke tahap berikutnya.
+      </div>
+      <button type="button" id="segmentTimeoutActionBtn" class="btn btn-primary btn-block btn-lg" onclick="StudentExam.continueAfterTimeoutNotice()">
+        Lanjutkan Sekarang &rarr;
+      </button>
+    </div>
+  </div>
+
+  <!-- ====================================================================
        CONTAINER UTAMA APLIKASI (TARGET FULLSCREEN)
        ==================================================================== -->
   <div id="appRootContainer" class="app-root">
@@ -149,6 +168,37 @@
         </button>
       </div>
     </header>
+
+    <!-- ==================================================================
+         VIEW 0: HALAMAN MODE MAINTENANCE (WEBSITE DITUTUP SEMENTARA OLEH ADMIN)
+         ================================================================== -->
+    <main id="VIEW_MAINTENANCE" class="view-section hidden">
+      <div class="auth-wrapper">
+        <div class="card auth-card maintenance-card">
+          <div class="maint-icon-circle" aria-hidden="true">🛠️</div>
+          <div class="card-badge-top badge-amber">SEDANG DALAM PERBAIKAN (MAINTENANCE)</div>
+          <h2 id="maintWebsiteTitle" class="card-title">Website Sedang Dalam Perbaikan</h2>
+          <p id="maintMessageBox" class="maint-message-text">
+            Website sedang dalam perbaikan dan pembaruan sistem. Mohon maaf atas ketidaknyamanannya, silakan coba kembali sesuai jadwal di bawah.
+          </p>
+
+          <div id="maintUntilWrap" class="maint-schedule-box hidden">
+            <span class="maint-schedule-label">PERKIRAAN DAPAT DIAKSES KEMBALI</span>
+            <strong id="maintUntilText" class="maint-schedule-time">-</strong>
+            <div id="maintCountdownText" class="maint-countdown-chip hidden"></div>
+          </div>
+
+          <div class="btn-stack-mobile mt-16">
+            <button type="button" id="maintRecheckBtn" class="btn btn-primary btn-block btn-lg" onclick="AppMaintenance.recheckNow()">
+              Coba Muat Ulang Sekarang
+            </button>
+            <button type="button" class="btn btn-outline btn-block" onclick="AppRouter.switchView('VIEW_ADMIN_LOGIN')">
+              Masuk Portal Guru / Admin
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
 
     <!-- ==================================================================
          VIEW 1: HALAMAN LOGIN SISWA PERTAMA (DENGAN TOKEN OTOMATIS 15 MENIT)
@@ -458,7 +508,7 @@
             <div class="prep-segment-item">
               <div class="prep-seg-num">Segmen 3</div>
               <div class="prep-seg-body">
-                <strong>Survei Karakter &amp; Lingkungan Belajar (<span id="prepSeg3Dur">15</span> Menit)</strong>
+                <strong>Survei Karakter &amp; Lingkungan Belajar (<span id="prepSeg3Dur">20</span> Menit)</strong>
                 <p>Berisi pertanyaan sikap dan kebiasaan belajar sehari-hari.</p>
               </div>
             </div>
@@ -469,7 +519,7 @@
             <ul>
               <li><strong>Kewajiban Menjawab:</strong> Seluruh soal wajib dijawab jika ingin mengakhiri segmen sebelum waktu habis.</li>
               <li><strong>Penyimpanan Otomatis (Autosave):</strong> Setiap jawaban yang dipilih langsung tersimpan otomatis ke server.</li>
-              <li><strong>Layar Penuh &amp; Larangan Pindah Tab:</strong> Selama ujian aktif, keluar dari layar penuh (Fullscreen) atau berpindah aplikasi/tab akan memicu peringatan dan mengembalikan Anda ke halaman login (waktu ujian tetap berjalan).</li>
+              <li><strong>Layar Penuh &amp; Larangan Pindah Tab:</strong> Selama ujian aktif, keluar dari layar penuh (Fullscreen) atau berpindah aplikasi/tab akan mengeluarkan Anda ke halaman login (jawaban aman &amp; sisa waktu dihentikan sementara). Jika tidak ada percobaan masuk kembali selama <strong>30 menit</strong>, latihan akan dibatalkan dan harus diulang dari awal.</li>
               <li><strong>Menjawab dengan Teliti:</strong> Menjawab terlalu cepat secara beruntun tanpa membaca soal akan memicu pengingat hingga masa tenang 3 menit.</li>
             </ul>
           </div>
@@ -782,7 +832,7 @@
     </main>
 
     <!-- ==================================================================
-         VIEW 9: PANEL DASHBOARD ADMIN (13 MENU LENGKAP DENGAN SIDEBAR RESPONSIF)
+         VIEW 9: PANEL DASHBOARD ADMIN (14 MENU LENGKAP DENGAN SIDEBAR RESPONSIF)
          ================================================================== -->
     <div id="VIEW_ADMIN_PANEL" class="admin-layout hidden">
       <!-- Topbar Mobile untuk Admin -->

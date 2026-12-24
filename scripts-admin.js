@@ -3293,15 +3293,16 @@
         '<div class="section-top-bar">' +
           '<div>' +
             '<h2 class="page-title">Monitoring Peserta Aktif (Real-Time Polling)</h2>' +
-            '<p class="text-muted">Memantau siapa yang sedang mengerjakan, keluar, atau terputus; posisi sesi &amp; nomor soal; jumlah soal terjawab; dan sisa waktu (waktu berhenti saat peserta keluar/terputus).</p>' +
+            '<p class="text-muted">Memantau siapa yang sedang mengerjakan, keluar, atau terputus; posisi sesi &amp; nomor soal; jumlah soal terjawab; sisa waktu; serta tombol cepat Atur Sesi bila ada siswa yang macet.</p>' +
           '</div>' +
           '<button type="button" class="btn btn-primary btn-sm" onclick="AdminApp.fetchActiveParticipantsTable()">Segarkan Sekarang</button>' +
         '</div>' +
+        '<div id="adminMonitorSessionPanel" class="session-editor-panel hidden"></div>' +
         '<div class="card">' +
           '<div id="monitorLastUpdateText" class="text-muted mb-12">Memuat data peserta aktif...</div>' +
           '<div class="table-responsive">' +
             '<table class="data-table">' +
-              '<thead><tr><th>Nama Siswa</th><th>Mapel &amp; Paket</th><th>Sesi</th><th>Sedang di Soal</th><th>Terjawab</th><th>Sisa / Lama Waktu</th><th>Koneksi</th><th>Status</th><th>Peringatan</th></tr></thead>' +
+              '<thead><tr><th>Nama Siswa</th><th>Mapel &amp; Paket</th><th>Sesi</th><th>Sedang di Soal</th><th>Terjawab</th><th>Sisa / Lama Waktu</th><th>Koneksi</th><th>Status</th><th>Peringatan</th><th>Aksi</th></tr></thead>' +
               '<tbody id="monitorTableBody"></tbody>' +
             '</table>' +
           '</div>' +
@@ -3327,7 +3328,7 @@
 
           var list = res.participants || [];
           if (list.length === 0) {
-            tbody.innerHTML = '<tr><td colspan="9">Saat ini belum ada peserta yang sedang mengerjakan ujian aktif.</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="10">Saat ini belum ada peserta yang sedang mengerjakan ujian aktif.</td></tr>';
             return;
           }
 
@@ -3356,10 +3357,11 @@
 
             var idleNote = '';
             if (p.sisaSebelumDihapusDetik !== null && p.sisaSebelumDihapusDetik !== undefined && p.statusKode !== 'SELESAI' && p.sisaSebelumDihapusDetik <= 10 * 60) {
-              idleNote = '<div style="font-size:0.72rem;color:#dc2626;margin-top:3px;">Dihapus otomatis dalam ' + formatSecondsMMSS(p.sisaSebelumDihapusDetik) + ' jika tetap diam</div>';
+              idleNote = '<div style="font-size:0.72rem;color:#dc2626;margin-top:3px;">Dibatalkan otomatis dalam ' + formatSecondsMMSS(p.sisaSebelumDihapusDetik) + ' jika tidak kembali</div>';
             }
             var paused = p.statusKode === 'KELUAR' || p.statusKode === 'TERPUTUS';
             var pct = p.jumlahSoal ? Math.round((p.jumlahJawabanTersimpan / p.jumlahSoal) * 100) : 0;
+            var suggestedStage = p.segmen === 3 ? 'SEGMEN_3' : (p.segmen === 2 ? 'SEGMEN_3' : 'BREAK_1_TO_2');
 
             html += '<tr>' +
               '<td><strong>' + escapeHtmlClient(p.namaSiswa) + '</strong><div class="text-muted" style="font-size:0.75rem;">' + escapeHtmlClient(p.nisn) + '</div></td>' +
@@ -3374,6 +3376,9 @@
               '<td>' + connBadge + '</td>' +
               '<td><span class="q-type-chip" style="' + (statusStyle[p.statusKode] || '') + 'white-space:normal;">' + escapeHtmlClient(p.statusPengerjaan) + '</span>' + idleNote + '</td>' +
               '<td>' + (p.jumlahPeringatan > 0 ? '<strong style="color:#dc2626;">' + p.jumlahPeringatan + 'x</strong>' : '0') + '</td>' +
+              '<td style="white-space:nowrap;">' +
+                '<button type="button" class="btn btn-warning btn-sm" onclick="AdminApp.openSetSessionPanel(\'' + escapeHtmlClient(p.ujianId) + '\', \'' + String(p.namaSiswa || '').replace(/\\/g, '\\\\').replace(/'/g, '\\\'').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '\', \'' + suggestedStage + '\', \'' + escapeHtmlClient(subjLabel(p.mataPelajaran)) + '\', \'adminMonitorSessionPanel\')">Atur Sesi</button>' +
+              '</td>' +
             '</tr>';
           }
           tbody.innerHTML = html;
@@ -3381,19 +3386,45 @@
     },
 
     /* ========================================================================
-       MENU 9: HASIL UJIAN, KOREKSI NILAI, SOFT-DELETE, & EKSPOR EXCEL/PDF
+       MENU 9: HASIL UJIAN, FILTER SURVEI, ATUR SESI SISWA, KOREKSI, & EKSPOR
        ======================================================================== */
-    renderHasilUjianTab: function() {
-      var container = document.getElementById('adminMainContent');
-      var searchVal = document.getElementById('resFilterSearch') ? document.getElementById('resFilterSearch').value : '';
-      var subjVal = document.getElementById('resFilterSubject') ? document.getElementById('resFilterSubject').value : '';
-      var showDel = document.getElementById('resFilterDeleted') ? document.getElementById('resFilterDeleted').checked : false;
+    hasilFilterState: {
+      search: '',
+      mataPelajaran: '',
+      status: '',
+      surveyStatus: '',
+      showDeleted: false
+    },
 
-      UILoader.show('Memuat Hasil Ujian Peserta...', 'Mengambil data nilai dan riwayat ujian');
+    quickFilterSurveyProblem_: function() {
+      this.hasilFilterState.surveyStatus = 'BERMASALAH';
+      this.hasilFilterState.status = '';
+      var elSv = document.getElementById('resFilterSurvey');
+      if (elSv) elSv.value = 'BERMASALAH';
+      var elSt = document.getElementById('resFilterStatus');
+      if (elSt) elSt.value = '';
+      this.renderHasilUjianTab(true);
+    },
+
+    renderHasilUjianTab: function(fromQuickFilter) {
+      var container = document.getElementById('adminMainContent');
+      var f = this.hasilFilterState;
+
+      if (!fromQuickFilter) {
+        if (document.getElementById('resFilterSearch')) f.search = document.getElementById('resFilterSearch').value;
+        if (document.getElementById('resFilterSubject')) f.mataPelajaran = document.getElementById('resFilterSubject').value;
+        if (document.getElementById('resFilterStatus')) f.status = document.getElementById('resFilterStatus').value;
+        if (document.getElementById('resFilterSurvey')) f.surveyStatus = document.getElementById('resFilterSurvey').value;
+        if (document.getElementById('resFilterDeleted')) f.showDeleted = document.getElementById('resFilterDeleted').checked;
+      }
+
+      UILoader.show('Memuat Hasil Ujian Peserta...', 'Mengambil data nilai, status survei, dan riwayat ujian');
       callServerRpc('adminGetExamResults', [AppState.adminSessionToken, {
-        search: searchVal,
-        mataPelajaran: subjVal,
-        showDeleted: showDel
+        search: f.search,
+        mataPelajaran: f.mataPelajaran,
+        status: f.status,
+        surveyStatus: f.surveyStatus,
+        showDeleted: f.showDeleted
       }])
         .then(function(res) {
           UILoader.hide();
@@ -3403,23 +3434,47 @@
           }
 
           var list = res.results || [];
+          var problemSurveyCount = 0;
+          var ongoingCount = 0;
           var rowsHtml = '';
+
           for (var i = 0; i < list.length; i++) {
             var r = list[i];
+            if (r.surveiBermasalah) problemSurveyCount++;
+            if (r.statusUjian === 'BERLANGSUNG') ongoingCount++;
+
+            var stPillCls = r.statusUjian === 'SELESAI' ? 'st-done' : (r.statusUjian === 'BERLANGSUNG' ? 'st-active' : 'st-cancel');
+            var stLabel = r.statusUjian === 'SELESAI' ? 'Selesai' : (r.statusUjian === 'BERLANGSUNG' ? 'Berlangsung (Seg ' + (r.segmenAktif || 1) + ')' : 'Dibatalkan');
+
+            var svBadgeCls = r.surveiBermasalah ? 'survey-badge-problem' : (r.statusSurvei === 'SELESAI' ? 'survey-badge-ok' : 'survey-badge-pending');
+            var svScoreHtml = (r.nilaiSurvei !== null && r.nilaiSurvei !== undefined && !isNaN(r.nilaiSurvei))
+              ? '<div class="text-muted" style="font-size:0.75rem;margin-top:3px;">Nilai Survei: <strong>' + r.nilaiSurvei + '</strong></div>'
+              : '';
+
+            var defaultTargetStage = 'SEGMEN_3';
+            if (r.statusSegmen2 === 'SELESAI' && r.statusSurvei !== 'SELESAI') defaultTargetStage = 'SEGMEN_3';
+            else if (r.statusSegmen2 === 'BERLANGSUNG') defaultTargetStage = 'SEGMEN_2';
+            else if (r.statusSegmen1 === 'SELESAI' && r.statusSegmen2 === 'BELUM_MULAI') defaultTargetStage = 'BREAK_1_TO_2';
+            else if (r.statusSegmen1 !== 'SELESAI') defaultTargetStage = 'SEGMEN_1';
+
+            var safeNameJs = String(r.namaSiswa || '').replace(/\\/g, '\\\\').replace(/'/g, '\\\'').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
             rowsHtml += '<tr>' +
               '<td><strong>' + escapeHtmlClient(r.namaSiswa) + '</strong><div class="text-muted" style="font-size:0.75rem;">NISN: ' + escapeHtmlClient(r.nisn) + ' • Kelas: ' + escapeHtmlClient(r.kelas) + '</div></td>' +
-              '<td>' + escapeHtmlClient(subjLabel(r.mataPelajaran)) + ' (' + escapeHtmlClient(r.namaPaket) + ')</td>' +
+              '<td>' + escapeHtmlClient(subjLabel(r.mataPelajaran)) + ' (' + escapeHtmlClient(r.namaPaket) + ')' +
+                '<div style="margin-top:4px;"><span class="exam-status-pill ' + stPillCls + '">' + escapeHtmlClient(stLabel) + '</span></div></td>' +
               '<td>' + r.skorSegmen1 + '</td>' +
               '<td><strong style="font-size:1.05rem;color:#1d4ed8;">' + r.skorSegmen2 + '</strong></td>' +
               '<td>' + r.benar + ' / ' + r.salah + ' / ' + r.kosong + '</td>' +
-              '<td>' + escapeHtmlClient(r.statusSurvei) + ' (' + r.surveiTerjawab + ')</td>' +
+              '<td><span class="' + svBadgeCls + '">' + escapeHtmlClient(r.surveiCatatan || (r.statusSurvei + ' (' + r.surveiTerjawab + ')')) + '</span>' + svScoreHtml + '</td>' +
               '<td>' + escapeHtmlClient(r.validitasUjian) + '</td>' +
               '<td style="white-space:nowrap;">' +
-                '<button type="button" class="btn btn-secondary btn-sm" onclick="AdminApp.openExamDetailModal(\'' + r.ujianId + '\')">Rincian</button> ' +
-                '<button type="button" class="btn btn-outline btn-sm" onclick="AdminApp.promptManualScoreOverride(\'' + r.ujianId + '\', \'' + escapeHtmlClient(r.namaSiswa) + '\', ' + r.skorSegmen2 + ')">Koreksi Nilai</button> ' +
+                '<button type="button" class="btn btn-warning btn-sm" onclick="AdminApp.openSetSessionPanel(\'' + escapeHtmlClient(r.ujianId) + '\', \'' + safeNameJs + '\', \'' + defaultTargetStage + '\', \'' + escapeHtmlClient(subjLabel(r.mataPelajaran)) + '\', \'adminSessionEditorPanel\')">Atur Sesi</button> ' +
+                '<button type="button" class="btn btn-secondary btn-sm" onclick="AdminApp.openExamDetailModal(\'' + escapeHtmlClient(r.ujianId) + '\')">Rincian</button> ' +
+                '<button type="button" class="btn btn-outline btn-sm" onclick="AdminApp.promptManualScoreOverride(\'' + escapeHtmlClient(r.ujianId) + '\', \'' + safeNameJs + '\', ' + r.skorSegmen2 + ')">Koreksi</button> ' +
                 (r.validitasUjian === 'DIHAPUS'
-                  ? '<button type="button" class="btn btn-success btn-sm" onclick="AdminApp.changeExamValidity(\'' + r.ujianId + '\', \'RESTORE\')">Pulihkan</button>'
-                  : '<button type="button" class="btn btn-danger btn-sm" onclick="AdminApp.changeExamValidity(\'' + r.ujianId + '\', \'SOFT_DELETE\')">Hapus</button>') +
+                  ? '<button type="button" class="btn btn-success btn-sm" onclick="AdminApp.changeExamValidity(\'' + escapeHtmlClient(r.ujianId) + '\', \'RESTORE\')">Pulihkan</button>'
+                  : '<button type="button" class="btn btn-danger btn-sm" onclick="AdminApp.changeExamValidity(\'' + escapeHtmlClient(r.ujianId) + '\', \'SOFT_DELETE\')">Hapus</button>') +
               '</td>' +
             '</tr>';
           }
@@ -3427,8 +3482,8 @@
           container.innerHTML =
             '<div class="section-top-bar">' +
               '<div>' +
-                '<h2 class="page-title">Hasil Ujian, Koreksi Nilai, &amp; Ekspor Laporan</h2>' +
-                '<p class="text-muted">Seluruh koreksi nilai dan perubahan status validitas wajib menyertakan alasan dan tercatat di Audit Admin.</p>' +
+                '<h2 class="page-title">Hasil Ujian, Filter Survei, Atur Sesi, &amp; Ekspor</h2>' +
+                '<p class="text-muted">Pantau siswa yang gagal/belum tuntas di bagian Survei, atur sesi lanjutan bila diperlukan, atau ekspor nilai ke Excel/PDF.</p>' +
               '</div>' +
               '<div style="display:flex;gap:8px;flex-wrap:wrap;">' +
                 '<button type="button" class="btn btn-success btn-sm" onclick="AdminApp.exportExamReport(\'CSV\')">Ekspor Excel (CSV)</button>' +
@@ -3437,26 +3492,139 @@
             '</div>' +
 
             '<div class="card mb-12">' +
+              '<div class="res-summary-strip">' +
+                '<span class="res-summary-chip">Ditampilkan: ' + list.length + ' sesi</span>' +
+                '<span class="res-summary-chip">Sedang Berlangsung: ' + ongoingCount + '</span>' +
+                '<span class="res-summary-chip ' + (problemSurveyCount > 0 ? 'chip-warn' : '') + '">Survei Bermasalah / Belum Tuntas: ' + problemSurveyCount + '</span>' +
+                (f.surveyStatus !== 'BERMASALAH'
+                  ? '<button type="button" class="btn btn-danger btn-sm" onclick="AdminApp.quickFilterSurveyProblem_()">🔍 Cek yang Gagal / Belum Survei</button>'
+                  : '<button type="button" class="btn btn-secondary btn-sm" onclick="AdminApp.hasilFilterState.surveyStatus=\'\';AdminApp.renderHasilUjianTab(true);">Tampilkan Semua</button>') +
+              '</div>' +
+
               '<div class="filter-bar-grid">' +
-                '<input type="text" id="resFilterSearch" class="form-control" placeholder="Cari Nama Siswa / NISN..." value="' + escapeHtmlClient(searchVal) + '">' +
+                '<input type="text" id="resFilterSearch" class="form-control" placeholder="Cari Nama Siswa / NISN..." value="' + escapeHtmlClient(f.search) + '">' +
                 '<select id="resFilterSubject" class="form-control">' +
                   '<option value="">Semua Mata Pelajaran</option>' +
-                  '<option value="Matematika" ' + (subjVal === 'Matematika' ? 'selected' : '') + '>Numerasi (Matematika)</option>' +
-                  '<option value="Bahasa Indonesia" ' + (subjVal === 'Bahasa Indonesia' ? 'selected' : '') + '>Literasi (Bahasa Indonesia)</option>' +
+                  '<option value="Matematika" ' + (f.mataPelajaran === 'Matematika' ? 'selected' : '') + '>Numerasi (Matematika)</option>' +
+                  '<option value="Bahasa Indonesia" ' + (f.mataPelajaran === 'Bahasa Indonesia' ? 'selected' : '') + '>Literasi (Bahasa Indonesia)</option>' +
                 '</select>' +
-                '<label style="display:flex;align-items:center;gap:8px;font-size:0.88rem;font-weight:600;"><input type="checkbox" id="resFilterDeleted" ' + (showDel ? 'checked' : '') + '> Tampilkan Ujian Dihapus</label>' +
+                '<select id="resFilterStatus" class="form-control">' +
+                  '<option value="">Semua Status Ujian</option>' +
+                  '<option value="SELESAI" ' + (f.status === 'SELESAI' ? 'selected' : '') + '>Selesai</option>' +
+                  '<option value="BERLANGSUNG" ' + (f.status === 'BERLANGSUNG' ? 'selected' : '') + '>Sedang Berlangsung</option>' +
+                  '<option value="DIBATALKAN" ' + (f.status === 'DIBATALKAN' ? 'selected' : '') + '>Dibatalkan (Lewat 30 Mnt)</option>' +
+                '</select>' +
+                '<select id="resFilterSurvey" class="form-control">' +
+                  '<option value="">Semua Status Survei</option>' +
+                  '<option value="BERMASALAH" ' + (f.surveyStatus === 'BERMASALAH' ? 'selected' : '') + '>⚠️ Bermasalah / Gagal Lanjut Survei</option>' +
+                  '<option value="SELESAI" ' + (f.surveyStatus === 'SELESAI' ? 'selected' : '') + '>✓ Survei Selesai</option>' +
+                  '<option value="BERLANGSUNG" ' + (f.surveyStatus === 'BERLANGSUNG' ? 'selected' : '') + '>⏳ Sedang Mengerjakan Survei</option>' +
+                  '<option value="BELUM_MULAI" ' + (f.surveyStatus === 'BELUM_MULAI' ? 'selected' : '') + '>Belum Mulai Survei</option>' +
+                '</select>' +
+                '<label style="display:flex;align-items:center;gap:8px;font-size:0.86rem;font-weight:700;"><input type="checkbox" id="resFilterDeleted" ' + (f.showDeleted ? 'checked' : '') + '> Sertakan Ujian Dihapus/Dibatalkan</label>' +
                 '<button type="button" class="btn btn-primary" onclick="AdminApp.renderHasilUjianTab()">Terapkan Filter</button>' +
               '</div>' +
 
+              '<div id="adminSessionEditorPanel" class="session-editor-panel hidden"></div>' +
               '<div id="adminExamDetailPanel" class="hidden" style="background:#f8fafc;border:2px solid #0d9488;border-radius:12px;padding:16px;margin-bottom:16px;"></div>' +
 
               '<div class="table-responsive">' +
                 '<table class="data-table">' +
-                  '<thead><tr><th>Peserta</th><th>Mapel &amp; Paket</th><th>Skor Awal</th><th>Nilai Inti</th><th>B / S / K</th><th>Survei</th><th>Validitas</th><th>Aksi</th></tr></thead>' +
+                  '<thead><tr><th>Peserta</th><th>Mapel, Paket &amp; Status</th><th>Skor Awal</th><th>Nilai Inti</th><th>B / S / K</th><th>Status &amp; Nilai Survei</th><th>Validitas</th><th>Aksi</th></tr></thead>' +
                   '<tbody>' + (rowsHtml || '<tr><td colspan="8">Belum ada data hasil ujian yang sesuai filter.</td></tr>') + '</tbody>' +
                 '</table>' +
               '</div>' +
             '</div>';
+        });
+    },
+
+    openSetSessionPanel: function(ujianId, namaSiswa, defaultStage, mapelLabel, panelId) {
+      var targetId = panelId || 'adminSessionEditorPanel';
+      var panel = document.getElementById(targetId);
+      if (!panel) return;
+      var defStage = defaultStage || 'SEGMEN_3';
+
+      panel.classList.remove('hidden');
+      panel.innerHTML =
+        '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;">' +
+          '<div>' +
+            '<span class="card-badge-top badge-amber" style="margin-bottom:4px;">ATUR SESI LANJUTAN SISWA</span>' +
+            '<h4 style="margin:0;">Atur Sesi: ' + escapeHtmlClient(namaSiswa) + ' (' + escapeHtmlClient(mapelLabel || '-') + ')</h4>' +
+            '<p class="text-muted" style="margin:2px 0 0;font-size:0.84rem;">ID Ujian: <code>' + escapeHtmlClient(ujianId) + '</code> • Setelah disimpan, saat siswa login kembali ia langsung diarahkan melanjutkan tahap yang dipilih (sisa waktu dijeda sampai siswa masuk).</p>' +
+          '</div>' +
+          '<button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById(\'' + targetId + '\').classList.add(\'hidden\')">Tutup</button>' +
+        '</div>' +
+        '<div class="filter-bar-grid" style="margin-bottom:10px;">' +
+          '<div>' +
+            '<label class="form-label" for="setSesStageSelect">Arahkan Siswa ke Tahap:</label>' +
+            '<select id="setSesStageSelect" class="form-control">' +
+              '<option value="SEGMEN_3"' + (defStage === 'SEGMEN_3' ? ' selected' : '') + '>Segmen 3 — Langsung Lanjut Survei</option>' +
+              '<option value="BREAK_2_TO_3"' + (defStage === 'BREAK_2_TO_3' ? ' selected' : '') + '>Jeda Segmen 2 → 3 (Tombol Lanjut ke Survei)</option>' +
+              '<option value="SEGMEN_2"' + (defStage === 'SEGMEN_2' ? ' selected' : '') + '>Segmen 2 — Lanjut Soal Inti</option>' +
+              '<option value="BREAK_1_TO_2"' + (defStage === 'BREAK_1_TO_2' ? ' selected' : '') + '>Jeda Segmen 1 → 2 (Pilih Mapel)</option>' +
+              '<option value="SEGMEN_1"' + (defStage === 'SEGMEN_1' ? ' selected' : '') + '>Segmen 1 — Latihan Awal</option>' +
+            '</select>' +
+          '</div>' +
+          '<div>' +
+            '<label class="form-label" for="setSesDurationInput">Sisa Waktu Segmen (Menit)</label>' +
+            '<input type="number" id="setSesDurationInput" class="form-control" min="1" max="120" placeholder="Kosong = standar (misal 20 mnt)">' +
+            '<span class="form-hint">Opsional. Kosongkan untuk memakai durasi standar segmen.</span>' +
+          '</div>' +
+          '<div>' +
+            '<label class="form-label" for="setSesReasonInput">Alasan (Wajib, dicatat di Audit)</label>' +
+            '<input type="text" id="setSesReasonInput" class="form-control" placeholder="Contoh: Gagal lanjut dari Literasi ke Survei">' +
+          '</div>' +
+        '</div>' +
+        '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">' +
+          '<button type="button" class="btn btn-secondary btn-sm" onclick="document.getElementById(\'' + targetId + '\').classList.add(\'hidden\')">Batal</button>' +
+          '<button type="button" class="btn btn-primary btn-sm" onclick="AdminApp.submitSetStudentSession_(\'' + escapeHtmlClient(ujianId) + '\', \'' + targetId + '\')">Simpan &amp; Aktifkan Sesi Lanjutan</button>' +
+        '</div>';
+
+      try { panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (eSc) {}
+    },
+
+    submitSetStudentSession_: function(ujianId, panelId) {
+      var stageEl = document.getElementById('setSesStageSelect');
+      var durEl = document.getElementById('setSesDurationInput');
+      var reasonEl = document.getElementById('setSesReasonInput');
+
+      var targetStage = stageEl ? stageEl.value : 'SEGMEN_3';
+      var durVal = durEl && durEl.value ? parseInt(durEl.value, 10) : 0;
+      var alasan = reasonEl ? reasonEl.value.trim() : '';
+
+      if (alasan.length < 5) {
+        UIModal.warning('Alasan Wajib Diisi', 'Tuliskan alasan pengaturan sesi siswa minimal 5 karakter untuk catatan Audit Admin.');
+        if (reasonEl) reasonEl.focus();
+        return;
+      }
+
+      UILoader.show('Mengatur Sesi Siswa...', 'Menyimpan target segmen & menjeda timer sampai siswa login');
+      callServerRpc('adminSetStudentExamSession', [AppState.adminSessionToken, {
+        ujianId: ujianId,
+        targetStage: targetStage,
+        durationMinutes: isNaN(durVal) ? 0 : durVal,
+        alasan: alasan
+      }])
+        .then(function(res) {
+          UILoader.hide();
+          if (!res || !res.ok) {
+            UIModal.danger('Gagal Mengatur Sesi', (res && res.message) || 'Terjadi kesalahan.');
+            return;
+          }
+          var p = document.getElementById(panelId || 'adminSessionEditorPanel');
+          if (p) p.classList.add('hidden');
+          UIModal.show({
+            type: 'success',
+            title: 'Sesi Siswa Berhasil Diatur',
+            message: res.message,
+            confirmText: 'Mengerti'
+          });
+          if (AdminApp.activeTab === 'TAB_MONITOR') AdminApp.fetchActiveParticipantsTable();
+          else if (AdminApp.activeTab === 'TAB_HASIL') AdminApp.renderHasilUjianTab(true);
+        })
+        .catch(function(err) {
+          UILoader.hide();
+          UIModal.danger('Error', err.message);
         });
     },
 
@@ -4077,7 +4245,7 @@
             {
               key: 'IDLE_TIMEOUT_MINUTES',
               label: 'Hapus Otomatis Peserta yang Diam',
-              help: 'Jika peserta tidak melakukan aktivitas apa pun selama waktu ini, ujiannya dihapus dan peserta harus mulai ulang. Peringatan muncul 3 menit sebelumnya (Standar: 20 Menit).',
+              help: 'Jika peserta tidak ada aktivitas atau percobaan masuk kembali selama waktu ini, ujian dibatalkan dan peserta harus mulai ulang dari awal. Selama belum lewat batas ini, siswa pasti melanjutkan sesi sebelumnya (Standar: 30 Menit).',
               type: 'number',
               unit: 'Menit',
               min: 5,
@@ -4283,6 +4451,59 @@
           var admUser = (res.adminProfile && res.adminProfile.username) ? res.adminProfile.username : 'admin_utama';
           var admName = (res.adminProfile && res.adminProfile.namaLengkap) ? res.adminProfile.namaLengkap : 'Administrator';
 
+          var maintEnabled = String(valueMap.MAINTENANCE_ENABLED || 'FALSE').toUpperCase() === 'TRUE';
+          var maintAutoOpen = String(valueMap.MAINTENANCE_AUTO_OPEN || 'TRUE').toUpperCase() !== 'FALSE';
+          var maintUntilRaw = String(valueMap.MAINTENANCE_UNTIL || '').trim();
+          var maintUntilInputVal = maintUntilRaw ? maintUntilRaw.replace(' ', 'T').substring(0, 16) : '';
+          var maintMsgVal = String(valueMap.MAINTENANCE_MESSAGE || 'Website sedang dalam perbaikan dan pembaruan sistem. Mohon maaf atas ketidaknyamanannya, silakan coba kembali sesuai jadwal di bawah.');
+
+          var maintCardHtml =
+            '<div class="card mb-12 maint-admin-card ' + (maintEnabled ? 'is-active' : '') + '">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">' +
+                '<div>' +
+                  '<div class="card-badge-top badge-amber" style="margin-bottom:6px;">TUTUP WEBSITE SEMENTARA (MODE MAINTENANCE)</div>' +
+                  '<h3 class="section-heading" style="margin:0;">Kendali Akses Siswa &amp; Pesan Perbaikan</h3>' +
+                '</div>' +
+                '<span class="maint-status-pill ' + (maintEnabled ? 'is-closed' : 'is-open') + '">' +
+                  (maintEnabled ? '🔒 WEBSITE DITUTUP (MAINTENANCE AKTIF)' : '🟢 WEBSITE TERBUKA NORMAL') +
+                '</span>' +
+              '</div>' +
+              '<p class="section-sub">Saat Mode Maintenance diaktifkan, siswa akan melihat layar informasi perbaikan beserta perkiraan jam buka kembali. <strong>Admin/Guru tetap bisa login kapan saja</strong> untuk mengelola sistem.</p>' +
+
+              '<div class="filter-bar-grid" style="margin-bottom:10px;">' +
+                '<div>' +
+                  '<label class="form-label" for="maintEnabledSelect">Status Akses Website</label>' +
+                  '<select id="maintEnabledSelect" class="form-control">' +
+                    '<option value="FALSE"' + (!maintEnabled ? ' selected' : '') + '>Terbuka Normal (Siswa Bisa Login &amp; Latihan)</option>' +
+                    '<option value="TRUE"' + (maintEnabled ? ' selected' : '') + '>Tutup Sementara (Tampilkan Halaman Maintenance)</option>' +
+                  '</select>' +
+                '</div>' +
+                '<div>' +
+                  '<label class="form-label" for="maintUntilInput">Bisa Diakses Kembali Pada (WIB)</label>' +
+                  '<input type="datetime-local" id="maintUntilInput" class="form-control" value="' + escapeHtmlClient(maintUntilInputVal) + '">' +
+                  '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">' +
+                    '<button type="button" class="btn-chip" onclick="AdminApp.setMaintenanceQuickOffset_(30)">+30 Mnt</button>' +
+                    '<button type="button" class="btn-chip" onclick="AdminApp.setMaintenanceQuickOffset_(60)">+1 Jam</button>' +
+                    '<button type="button" class="btn-chip" onclick="AdminApp.setMaintenanceQuickOffset_(120)">+2 Jam</button>' +
+                    '<button type="button" class="btn-chip" onclick="AdminApp.setMaintenanceQuickOffset_(0)">Kosongkan Jam</button>' +
+                  '</div>' +
+                '</div>' +
+              '</div>' +
+
+              '<div class="form-group" style="margin-bottom:10px;">' +
+                '<label class="form-label" for="maintMessageInput">Pesan Informasi Manual untuk Pengunjung</label>' +
+                '<textarea id="maintMessageInput" class="form-control" rows="3" placeholder="Contoh: Sedang dilakukan pembaruan bank soal Literasi & Survei. Silakan coba kembali pukul 13.00 WIB.">' + escapeHtmlClient(maintMsgVal) + '</textarea>' +
+              '</div>' +
+
+              '<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">' +
+                '<label style="display:flex;align-items:center;gap:8px;font-size:0.88rem;font-weight:700;cursor:pointer;">' +
+                  '<input type="checkbox" id="maintAutoOpenCheck" ' + (maintAutoOpen ? 'checked' : '') + '>' +
+                  'Buka kembali akses siswa secara otomatis setelah melewati jam di atas' +
+                '</label>' +
+                '<button type="button" class="btn ' + (maintEnabled ? 'btn-warning' : 'btn-primary') + '" onclick="AdminApp.saveMaintenanceSettings()">Simpan Pengaturan Maintenance</button>' +
+              '</div>' +
+            '</div>';
+
           container.innerHTML =
             '<div class="section-top-bar">' +
               '<div>' +
@@ -4291,6 +4512,9 @@
               '</div>' +
               '<button type="button" class="btn btn-primary btn-lg" onclick="AdminApp.saveAllSystemSettings()">Simpan Semua Pengaturan Website</button>' +
             '</div>' +
+
+            /* KARTU KHUSUS MODE MAINTENANCE (TUTUP WEBSITE SEMENTARA) */
+            maintCardHtml +
 
             /* KARTU KHUSUS GANTI PASSWORD & USERNAME ADMIN */
             '<div class="card mb-12" style="border:2px solid #93c5fd;background:linear-gradient(to bottom right, #ffffff, #eff6ff);">' +
@@ -4624,6 +4848,59 @@
           var prev = document.getElementById('logoSettingPreview');
           if (prev) prev.innerHTML = res.logoData ? '<img src="' + res.logoData + '" alt="Logo">' : '<span>TKA</span>';
           UIToast.show(res.message, 'success', 4000);
+        });
+    },
+
+    setMaintenanceQuickOffset_: function(addMinutes) {
+      var input = document.getElementById('maintUntilInput');
+      if (!input) return;
+      if (!addMinutes) {
+        input.value = '';
+        return;
+      }
+      var target = new Date(new Date().getTime() + (addMinutes * 60 * 1000));
+      var pad = function(n) { return ('0' + n).slice(-2); };
+      input.value = target.getFullYear() + '-' + pad(target.getMonth() + 1) + '-' + pad(target.getDate()) +
+        'T' + pad(target.getHours()) + ':' + pad(target.getMinutes());
+    },
+
+    saveMaintenanceSettings: function() {
+      var enabledVal = document.getElementById('maintEnabledSelect') ? document.getElementById('maintEnabledSelect').value : 'FALSE';
+      var untilRaw = document.getElementById('maintUntilInput') ? document.getElementById('maintUntilInput').value.trim() : '';
+      var msgVal = document.getElementById('maintMessageInput') ? document.getElementById('maintMessageInput').value.trim() : '';
+      var autoOpenVal = (document.getElementById('maintAutoOpenCheck') && document.getElementById('maintAutoOpenCheck').checked) ? 'TRUE' : 'FALSE';
+
+      var untilFormatted = untilRaw ? untilRaw.replace('T', ' ') : '';
+      if (enabledVal === 'TRUE' && !msgVal) {
+        UIModal.warning('Pesan Maintenance Kosong', 'Tuliskan pesan informasi singkat agar siswa mengetahui bahwa website sedang dalam perbaikan.');
+        return;
+      }
+
+      UILoader.show('Menyimpan Pengaturan Maintenance...', enabledVal === 'TRUE' ? 'Menutup sementara akses siswa' : 'Membuka kembali akses website');
+      callServerRpc('adminSaveSystemSettings', [AppState.adminSessionToken, {
+        MAINTENANCE_ENABLED: enabledVal,
+        MAINTENANCE_UNTIL: untilFormatted,
+        MAINTENANCE_MESSAGE: msgVal,
+        MAINTENANCE_AUTO_OPEN: autoOpenVal
+      }])
+        .then(function(res) {
+          UILoader.hide();
+          if (res && res.ok) {
+            UIToast.show(
+              enabledVal === 'TRUE'
+                ? 'Mode Maintenance AKTIF. Akses siswa ditutup sementara.'
+                : 'Mode Maintenance NONAKTIF. Website terbuka normal untuk siswa.',
+              enabledVal === 'TRUE' ? 'warning' : 'success',
+              4500
+            );
+            AdminApp.renderPengaturanTab();
+          } else {
+            UIModal.warning('Gagal Menyimpan Maintenance', (res && res.message) || 'Error');
+          }
+        })
+        .catch(function(err) {
+          UILoader.hide();
+          UIModal.danger('Error', err.message);
         });
     },
 
